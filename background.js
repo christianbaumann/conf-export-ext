@@ -238,7 +238,7 @@ async function runExport(port, tabId, tabUrl) {
   });
 
   const safeName = sanitizeSpaceName(spaceName);
-  const pageIndex = buildPageIndex(pages, safeName);
+  const pageIndex = buildPageIndex(pages);
 
   await ensureOffscreenDocument();
   const chunks = [];
