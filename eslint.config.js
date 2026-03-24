@@ -26,6 +26,7 @@ const swGlobals = {
   setTimeout: 'readonly',
   setInterval: 'readonly',
   clearInterval: 'readonly',
+  performance: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',
   pageToFolderName: 'readonly',

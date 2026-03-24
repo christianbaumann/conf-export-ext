@@ -6,6 +6,13 @@ const PAGE_LIMIT = 50;
 const FETCH_CONCURRENCY = 5;
 const MSG_CHUNK_BYTES = 32 * 1024 * 1024; // 32 MiB — well under Chrome's 64 MiB sendMessage limit
 
+// --- Debug logging (filter in SW console: "[CEE]") ---
+const DEBUG = true;
+const LOG_PREFIX = '[CEE]';
+function dbg(...args) { if (DEBUG) console.log(LOG_PREFIX, ...args); }
+function dbgWarn(...args) { if (DEBUG) console.warn(LOG_PREFIX, ...args); }
+function elapsed(t0) { return `${(performance.now() - t0).toFixed(0)}ms`; }
+
 function safePostMessage(port, msg) {
   try {
     port.postMessage(msg);
@@ -47,10 +54,14 @@ async function fetchSpaceName(baseUrl, spaceKey) {
 async function fetchAllPages(baseUrl, spaceKey, onProgress) {
   const pages = [];
   let start = 0;
+  const t0 = performance.now();
+  dbg('fetchAllPages start', { spaceKey });
   while (true) {
     const url = `${baseUrl}/rest/api/content?spaceKey=${spaceKey}&type=page` +
       `&expand=ancestors&limit=${PAGE_LIMIT}&start=${start}`;
+    const tReq = performance.now();
     const res = await fetch(url, { credentials: 'include' });
+    dbg(`  page-list batch start=${start}`, `status=${res.status}`, elapsed(tReq));
     if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
     const data = await res.json();
     pages.push(...data.results);
@@ -58,15 +69,19 @@ async function fetchAllPages(baseUrl, spaceKey, onProgress) {
     if (!data._links?.next) break;
     start += data.results.length;
   }
+  dbg('fetchAllPages done', `${pages.length} pages`, elapsed(t0));
   return pages;
 }
 
 async function fetchPageContent(baseUrl, pageId) {
   const url = `${baseUrl}/rest/api/content/${pageId}?expand=body.view`;
+  const t0 = performance.now();
   const res = await fetch(url, { credentials: 'include' });
   if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
   const data = await res.json();
-  return data.body?.view?.value ?? '';
+  const html = data.body?.view?.value ?? '';
+  dbg(`fetchPageContent id=${pageId}`, `status=${res.status}`, `html=${html.length}B`, elapsed(t0));
+  return html;
 }
 
 const OFFSCREEN_RETRY_LIMIT = 10;
@@ -74,11 +89,16 @@ const OFFSCREEN_RETRY_DELAY_MS = 100;
 
 async function htmlToMarkdown(html) {
   for (let attempt = 0; attempt < OFFSCREEN_RETRY_LIMIT; attempt++) {
+    const t0 = performance.now();
     const response = await chrome.runtime.sendMessage({
       action: 'convert-html',
       html,
     });
-    if (response?.markdown !== undefined) return response.markdown;
+    if (response?.markdown !== undefined) {
+      if (attempt > 0) dbg(`htmlToMarkdown recovered on attempt ${attempt + 1}`, elapsed(t0));
+      return response.markdown;
+    }
+    dbgWarn(`htmlToMarkdown attempt ${attempt + 1}/${OFFSCREEN_RETRY_LIMIT} got no response, recreating offscreen doc`);
     await ensureOffscreenDocument();
     await new Promise(r => setTimeout(r, OFFSCREEN_RETRY_DELAY_MS));
   }
@@ -129,14 +149,19 @@ async function downloadAttachments(html, baseUrl, zipFolderPath, zip) {
     urlsToDownload.set(fullUrl, { localPath, subdir, filename });
   }
 
+  if (urlsToDownload.size > 0) dbg(`  attachments: ${urlsToDownload.size} to download`);
   for (const [originalUrl, { localPath }] of urlsToDownload) {
     const absoluteUrl = originalUrl.startsWith('http')
       ? originalUrl
       : baseUrl + originalUrl.split('?')[0];
+    const t0 = performance.now();
     const res = await fetch(absoluteUrl, { credentials: 'include' });
     if (res.ok) {
       const buffer = await res.arrayBuffer();
       zip.file(localPath, buffer, { binary: true });
+      dbg(`  attachment ${localPath}`, `${buffer.byteLength}B`, elapsed(t0));
+    } else {
+      dbgWarn(`  attachment FAILED ${localPath}`, `status=${res.status}`, elapsed(t0));
     }
   }
 
@@ -155,7 +180,10 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
 
   for (let i = 0; i < pages.length; i += FETCH_CONCURRENCY) {
     const batch = pages.slice(i, i + FETCH_CONCURRENCY);
+    const batchT0 = performance.now();
+    dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
+      const pageT0 = performance.now();
       let html = await fetchPageContent(baseUrl, page.id);
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
@@ -167,8 +195,10 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
       const markdown = await htmlToMarkdown(html);
       zip.file(zipPath, markdown);
       done++;
+      dbg(`page done id=${page.id} "${page.title}"`, `md=${markdown.length}B`, elapsed(pageT0));
       safePostMessage(port, { type: 'progress', current: done, total, message: page.title });
     }));
+    dbg(`batch done`, elapsed(batchT0));
   }
 }
 
@@ -178,6 +208,7 @@ const OFFSCREEN_READY_DELAY_MS = 50;
 async function ensureOffscreenDocument() {
   const existing = await chrome.offscreen.hasDocument();
   if (!existing) {
+    dbgWarn('offscreen document missing — creating');
     await chrome.offscreen.createDocument({
       url: 'offscreen.html',
       reasons: [chrome.offscreen.Reason.BLOBS],
@@ -187,6 +218,7 @@ async function ensureOffscreenDocument() {
   for (let i = 0; i < OFFSCREEN_READY_LIMIT; i++) {
     const res = await chrome.runtime.sendMessage({ action: 'ping' });
     if (res?.ready) return;
+    if (i > 0 && i % 10 === 0) dbgWarn(`offscreen ping attempt ${i}/${OFFSCREEN_READY_LIMIT} — still waiting`);
     await new Promise(r => setTimeout(r, OFFSCREEN_READY_DELAY_MS));
   }
   throw new Error('Offscreen document failed to initialize');
@@ -195,9 +227,12 @@ async function ensureOffscreenDocument() {
 const ZIP_CHUNK_SIZE = 50;
 
 async function triggerDownload(zip, filename) {
+  const t0 = performance.now();
   const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+  dbg(`zip generated "${filename}"`, `base64=${base64.length}B`, elapsed(t0));
   const chunkBytes = globalThis.__msgChunkBytes ?? MSG_CHUNK_BYTES;
 
+  const tSend = performance.now();
   if (base64.length <= chunkBytes) {
     await chrome.runtime.sendMessage({
       action: 'trigger-download',
@@ -205,6 +240,8 @@ async function triggerDownload(zip, filename) {
       filename,
     });
   } else {
+    const numChunks = Math.ceil(base64.length / chunkBytes);
+    dbg(`sending ${numChunks} message chunks for "${filename}"`);
     for (let i = 0; i < base64.length; i += chunkBytes) {
       await chrome.runtime.sendMessage({
         action: 'blob-chunk',
@@ -216,6 +253,7 @@ async function triggerDownload(zip, filename) {
       filename,
     });
   }
+  dbg(`download triggered "${filename}"`, elapsed(tSend));
 }
 
 function sanitizeSpaceName(spaceName) {
@@ -225,12 +263,16 @@ function sanitizeSpaceName(spaceName) {
 const KEEPALIVE_INTERVAL_MS = 25000;
 
 async function runExport(port, tabId, tabUrl) {
+  const exportT0 = performance.now();
+  dbg('=== EXPORT START ===', { tabId, tabUrl });
   const keepaliveId = setInterval(() => { chrome.runtime.getPlatformInfo(); }, KEEPALIVE_INTERVAL_MS);
   try {
   safePostMessage(port, { type: 'progress', message: 'Detecting space…' });
 
   const { baseUrl, spaceKey } = await detectConfluenceContext(tabId, tabUrl);
+  dbg('detected space', { baseUrl, spaceKey });
   const spaceName = await fetchSpaceName(baseUrl, spaceKey);
+  dbg('space name:', spaceName);
   safePostMessage(port, { type: 'progress', message: 'Fetching page list…' });
 
   const pages = await fetchAllPages(baseUrl, spaceKey, (count) => {
@@ -241,11 +283,13 @@ async function runExport(port, tabId, tabUrl) {
   const pageIndex = buildPageIndex(pages);
 
   await ensureOffscreenDocument();
+  dbg('offscreen document ready');
   const chunks = [];
   for (let i = 0; i < pages.length; i += ZIP_CHUNK_SIZE) {
     chunks.push(pages.slice(i, i + ZIP_CHUNK_SIZE));
   }
   const totalChunks = chunks.length;
+  dbg(`${pages.length} pages → ${totalChunks} zip chunk(s)`);
 
   let globalDone = 0;
   for (let c = 0; c < totalChunks; c++) {
@@ -253,6 +297,7 @@ async function runExport(port, tabId, tabUrl) {
     const zip = new JSZip();
     const chunkLabel = totalChunks > 1 ? ` (part ${c + 1}/${totalChunks})` : '';
 
+    dbg(`--- chunk ${c + 1}/${totalChunks} (${chunk.length} pages) ---`);
     safePostMessage(port, { type: 'progress', message: `Exporting pages${chunkLabel}…`, current: globalDone, total: pages.length });
     await exportAllPages(chunk, pageIndex, baseUrl, zip, port, globalDone, pages.length);
     globalDone += chunk.length;
@@ -264,8 +309,10 @@ async function runExport(port, tabId, tabUrl) {
     await triggerDownload(zip, filename);
   }
 
+  dbg('=== EXPORT DONE ===', `${pages.length} pages`, `${totalChunks} zip(s)`, elapsed(exportT0));
   safePostMessage(port, { type: 'done', message: `Done! ${pages.length} pages in ${totalChunks} zip${totalChunks > 1 ? 's' : ''}` });
   } catch (err) {
+    dbgWarn('=== EXPORT FAILED ===', err.message, elapsed(exportT0));
     safePostMessage(port, { type: 'error', message: err.message });
   } finally {
     clearInterval(keepaliveId);

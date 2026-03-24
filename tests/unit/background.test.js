@@ -27,6 +27,8 @@ function buildMockContext(overrides = {}) {
 
   const ctx = {
     importScripts() {},
+    console: { log() {}, warn() {} },
+    performance: { now: () => 0 },
     setTimeout(fn) { fn(); return 0; },
     setInterval(fn, delay) {
       const id = ++intervalIdCounter;
