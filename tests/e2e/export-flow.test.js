@@ -108,15 +108,20 @@ async function triggerExportAndCapture(context, extensionId) {
     { timeout: 10000 },
   );
 
-  // Extract captured zips
+  // Extract captured downloads — separate zips from other files (e.g. extract script)
   const downloads = await sw.evaluate(() => globalThis.__capturedDownloads);
   const zips = [];
+  const otherFiles = [];
   for (const dl of downloads) {
-    zips.push({ zip: await JSZip.loadAsync(Buffer.from(dl.data)), filename: dl.filename, url: dl.url });
+    if (dl.filename.endsWith('.zip')) {
+      zips.push({ zip: await JSZip.loadAsync(Buffer.from(dl.data)), filename: dl.filename, url: dl.url });
+    } else {
+      otherFiles.push({ filename: dl.filename, data: Buffer.from(dl.data), url: dl.url });
+    }
   }
 
   // For backward compat: return first zip as `zip` and `filename`
-  return { zip: zips[0].zip, filename: zips[0].filename, zips, popup, mockPage };
+  return { zip: zips[0].zip, filename: zips[0].filename, zips, otherFiles, popup, mockPage };
 }
 
 test.describe('Export flow — mock Confluence server', () => {
@@ -454,6 +459,34 @@ test.describe('Chunked zip export', () => {
     expect(secondZipMds.length).toBe(PAGE_COUNT - CHUNK_SIZE);
 
     await expect(popup.locator('#status')).toHaveText(`Done! ${PAGE_COUNT} pages in 2 zips`);
+  });
+
+  test('downloads extract script alongside chunked zips', async ({ context, extensionId }) => {
+    const { pages, content } = generatePages(PAGE_COUNT);
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, content));
+
+    const { zips, otherFiles } = await triggerExportAndCapture(context, extensionId);
+
+    expect(zips.length).toBe(2);
+    expect(otherFiles.length).toBe(1);
+
+    const script = otherFiles[0];
+    expect(script.filename).toBe('Test-Space-extract.sh');
+    const scriptContent = script.data.toString('utf-8');
+    expect(scriptContent).toContain('#!/bin/bash');
+    expect(scriptContent).toContain('FOLDER="Test-Space"');
+    expect(scriptContent).toContain('Test-Space-*.zip');
+    expect(scriptContent).toContain('unzip -o "$f" -d "$FOLDER"');
+  });
+
+  test('does not download extract script for single-chunk export', async ({ context, extensionId }) => {
+    const { pages, content } = generatePages(CHUNK_SIZE);
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, content));
+
+    const { zips, otherFiles } = await triggerExportAndCapture(context, extensionId);
+
+    expect(zips.length).toBe(1);
+    expect(otherFiles.length).toBe(0);
   });
 
   test('export completes without error when popup closes mid-export', async ({ context, extensionId }) => {

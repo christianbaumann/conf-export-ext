@@ -10,15 +10,15 @@ const turndown = (() => {
 
 const BLOB_REVOKE_DELAY_MS = 1000;
 
-function base64ToBlob(base64) {
+function base64ToBlob(base64, mimeType = 'application/zip') {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: 'application/zip' });
+  return new Blob([bytes], { type: mimeType });
 }
 
-function triggerAnchorDownload(base64, filename) {
-  const blob = base64ToBlob(base64);
+function triggerAnchorDownload(base64, filename, mimeType) {
+  const blob = base64ToBlob(base64, mimeType);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -58,7 +58,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.action === 'trigger-download') {
-    triggerAnchorDownload(msg.base64, msg.filename);
+    triggerAnchorDownload(msg.base64, msg.filename, msg.mimeType);
     sendResponse({ ok: true });
     return true;
   }

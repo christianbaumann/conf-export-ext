@@ -260,6 +260,36 @@ function sanitizeSpaceName(spaceName) {
   return sanitizeZipPathSegment(spaceName, 'Confluence-Export');
 }
 
+function buildExtractScript(safeName, totalChunks) {
+  const lines = [
+    '#!/bin/bash',
+    '# Extract all Confluence export ZIPs into a single folder.',
+    '# Usage: bash ' + safeName + '-extract.sh',
+    '',
+    'cd "$(dirname "$0")"',
+    `FOLDER="${safeName}"`,
+    'mkdir -p "$FOLDER"',
+    '',
+    `for f in ${safeName}-*.zip; do`,
+    '  [ -f "$f" ] && unzip -o "$f" -d "$FOLDER"',
+    'done',
+    '',
+    `echo "Done! ${totalChunks} ZIPs extracted to $FOLDER/"`,
+    '',
+  ];
+  return lines.join('\n');
+}
+
+async function triggerTextDownload(text, filename) {
+  const base64 = btoa(text);
+  await chrome.runtime.sendMessage({
+    action: 'trigger-download',
+    base64,
+    filename,
+    mimeType: 'text/plain',
+  });
+}
+
 const KEEPALIVE_INTERVAL_MS = 25000;
 
 async function runExport(port, tabId, tabUrl) {
@@ -307,6 +337,12 @@ async function runExport(port, tabId, tabUrl) {
       : `${safeName}.zip`;
     safePostMessage(port, { type: 'progress', message: `Building zip${chunkLabel}…` });
     await triggerDownload(zip, filename);
+  }
+
+  if (totalChunks > 1) {
+    const script = buildExtractScript(safeName, totalChunks);
+    dbg('downloading extract script');
+    await triggerTextDownload(script, `${safeName}-extract.sh`);
   }
 
   dbg('=== EXPORT DONE ===', `${pages.length} pages`, `${totalChunks} zip(s)`, elapsed(exportT0));

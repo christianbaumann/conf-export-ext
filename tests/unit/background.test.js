@@ -13,6 +13,8 @@ this.htmlToMarkdown = htmlToMarkdown;
 this.ensureOffscreenDocument = ensureOffscreenDocument;
 this.runExport = runExport;
 this.safePostMessage = safePostMessage;
+this.buildExtractScript = buildExtractScript;
+this.triggerTextDownload = triggerTextDownload;
 `;
 
 function buildMockContext(overrides = {}) {
@@ -42,6 +44,8 @@ function buildMockContext(overrides = {}) {
     URL,
     console,
     fetch: overrides.fetch ?? (async () => ({ ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) })),
+    btoa: (str) => Buffer.from(str, 'binary').toString('base64'),
+    atob: (b64) => Buffer.from(b64, 'base64').toString('binary'),
     globalThis: {},
 
     // Chrome API mocks
@@ -83,13 +87,14 @@ function buildMockContext(overrides = {}) {
     },
     EMOJI_SHORTCODE_MAP: {},
     sanitizeZipFilename: (name) => name,
-    sanitizeZipPathSegment: (name, fallback) => name || fallback,
+    sanitizeZipPathSegment: (name, fallback) => (name || fallback).replace(/\s+/g, '-'),
     pageToFilename: (title) => `${title}.md`,
     pageToFolderName: (title) => title,
     buildPageIndex: (pages, root) => {
       const index = new Map();
       for (const p of pages) {
-        index.set(p.id, { zipPath: `${root}/${p.title}.md` });
+        const path = root ? `${root}/${p.title}.md` : `${p.title}.md`;
+        index.set(p.id, { zipPath: path });
       }
       return index;
     },
@@ -236,5 +241,122 @@ describe('service worker keepalive during export', () => {
         'expected keepalive interval to be cleared after error',
       );
     }
+  });
+});
+
+describe('buildExtractScript', () => {
+  it('generates a valid bash script with correct space name and chunk count', () => {
+    const ctx = buildMockContext();
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const script = ctx.buildExtractScript('My-Space', 3);
+
+    assert.ok(script.startsWith('#!/bin/bash'), 'should start with shebang');
+    assert.ok(script.includes('FOLDER="My-Space"'), 'should set folder to space name');
+    assert.ok(script.includes('mkdir -p "$FOLDER"'), 'should create target folder');
+    assert.ok(script.includes('My-Space-*.zip'), 'should glob for chunk ZIPs');
+    assert.ok(script.includes('unzip -o "$f" -d "$FOLDER"'), 'should extract into folder');
+    assert.ok(script.includes('3 ZIPs extracted'), 'should mention chunk count');
+  });
+
+  it('includes cd to script directory for safe execution', () => {
+    const ctx = buildMockContext();
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const script = ctx.buildExtractScript('Test', 2);
+
+    assert.ok(script.includes('cd "$(dirname "$0")"'), 'should cd to script directory');
+  });
+});
+
+describe('triggerTextDownload', () => {
+  it('sends base64-encoded text with text/plain mimeType', async () => {
+    const ctx = buildMockContext();
+    ctx._sendMessageResponses.push({ ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.triggerTextDownload('hello world', 'test.sh');
+
+    const call = ctx._sendMessageCalls.find(m => m.action === 'trigger-download');
+    assert.ok(call, 'should send trigger-download message');
+    assert.equal(call.filename, 'test.sh');
+    assert.equal(call.mimeType, 'text/plain');
+    assert.equal(Buffer.from(call.base64, 'base64').toString(), 'hello world');
+  });
+});
+
+describe('extract script download in multi-chunk export', () => {
+  function buildMultiChunkContext(pageCount) {
+    return buildMockContext({
+      fetch: async (url) => {
+        if (url.includes('/rest/api/space/')) {
+          return { ok: true, status: 200, json: async () => ({ name: 'Test Space' }) };
+        }
+        if (url.includes('/rest/api/content?')) {
+          const pages = [];
+          for (let i = 0; i < pageCount; i++) {
+            pages.push({ id: String(i), title: `Page-${i}`, ancestors: [] });
+          }
+          return { ok: true, status: 200, json: async () => ({ results: pages, _links: {} }) };
+        }
+        if (url.includes('/rest/api/content/')) {
+          return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>Content</p>' } } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+    });
+  }
+
+  it('downloads extract script after multi-chunk export', async () => {
+    const chunkSize = 50;
+    const pageCount = chunkSize + 3; // 53 pages → 2 chunks
+    const ctx = buildMultiChunkContext(pageCount);
+
+    // Responses must be interleaved in exact call order:
+    // 1. ping
+    // 2. chunk 1: 50 convert-html
+    // 3. zip 1 trigger-download
+    // 4. chunk 2: 3 convert-html
+    // 5. zip 2 trigger-download
+    // 6. extract script trigger-download
+    ctx._sendMessageResponses.push({ ready: true });
+    for (let i = 0; i < chunkSize; i++) ctx._sendMessageResponses.push({ markdown: `# Page ${i}` });
+    ctx._sendMessageResponses.push({ ok: true }); // zip 1
+    for (let i = chunkSize; i < pageCount; i++) ctx._sendMessageResponses.push({ markdown: `# Page ${i}` });
+    ctx._sendMessageResponses.push({ ok: true }); // zip 2
+    ctx._sendMessageResponses.push({ ok: true }); // extract script
+
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const port = { postMessage() {} };
+    await ctx.runExport(port, 1, 'https://confluence.example.com/wiki/page');
+
+    const downloadCalls = ctx._sendMessageCalls.filter(m => m.action === 'trigger-download');
+    assert.equal(downloadCalls.length, 3, 'should have 2 zip downloads + 1 script download');
+
+    const scriptCall = downloadCalls[2];
+    assert.equal(scriptCall.filename, 'Test-Space-extract.sh');
+    assert.equal(scriptCall.mimeType, 'text/plain');
+    const scriptContent = Buffer.from(scriptCall.base64, 'base64').toString();
+    assert.ok(scriptContent.includes('#!/bin/bash'));
+    assert.ok(scriptContent.includes('Test-Space'));
+  });
+
+  it('does not download extract script for single-chunk export', async () => {
+    const pageCount = 5; // < ZIP_CHUNK_SIZE → 1 chunk
+    const ctx = buildMultiChunkContext(pageCount);
+
+    ctx._sendMessageResponses.push({ ready: true }); // ensureOffscreenDocument ping
+    for (let i = 0; i < pageCount; i++) {
+      ctx._sendMessageResponses.push({ markdown: `# Page ${i}` });
+    }
+    ctx._sendMessageResponses.push({ ok: true }); // single zip download
+
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const port = { postMessage() {} };
+    await ctx.runExport(port, 1, 'https://confluence.example.com/wiki/page');
+
+    const downloadCalls = ctx._sendMessageCalls.filter(m => m.action === 'trigger-download');
+    assert.equal(downloadCalls.length, 1, 'should have only 1 zip download, no script');
+    assert.ok(downloadCalls[0].filename.endsWith('.zip'), 'should be a zip file');
   });
 });
