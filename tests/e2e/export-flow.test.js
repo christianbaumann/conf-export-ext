@@ -23,13 +23,17 @@ const SIMPLE_CONTENT = {
   '101': '<h2>Child Page</h2><p>This is a child page.</p>',
 };
 
-function buildMockRouter(pages, content, { attachmentBodies = {} } = {}) {
+function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachments = {} } = {}) {
   return async (route) => {
     const url = new URL(route.request().url());
 
     if (/^\/rest\/api\/space\//.test(url.pathname)) {
       const key = url.pathname.split('/').pop();
       await route.fulfill({ json: { key, name: 'Test Space' } });
+    } else if (/^\/rest\/api\/content\/(\d+)\/child\/attachment/.test(url.pathname)) {
+      const pageId = url.pathname.match(/\/rest\/api\/content\/(\d+)\/child\/attachment/)[1];
+      const results = pageAttachments[pageId] ?? [];
+      await route.fulfill({ json: { results } });
     } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname)) {
       const pageId = url.pathname.split('/').pop();
       await route.fulfill({
@@ -41,7 +45,7 @@ function buildMockRouter(pages, content, { attachmentBodies = {} } = {}) {
       const filename = decodeURIComponent(url.pathname.split('/').pop());
       const body = attachmentBodies[filename] ?? Buffer.from(`binary-${filename}`);
       const ext = filename.split('.').pop();
-      const types = { png: 'image/png', jpg: 'image/jpeg', pdf: 'application/pdf' };
+      const types = { png: 'image/png', jpg: 'image/jpeg', pdf: 'application/pdf', drawio: 'application/xml' };
       await route.fulfill({ contentType: types[ext] ?? 'application/octet-stream', body });
     } else {
       await route.fulfill({ contentType: 'text/html', body: MOCK_CONFLUENCE_HTML });
@@ -69,15 +73,21 @@ async function interceptDownloads(context) {
         return { ok: true };
       }
       if (msg.action === 'blob-chunk') {
-        globalThis.__pendingChunks.push(msg.chunk);
+        // Each chunk is independently base64-encoded — decode and accumulate bytes.
+        const binary = atob(msg.chunk);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        globalThis.__pendingChunks.push(bytes);
         return { ok: true };
       }
       if (msg.action === 'trigger-download-from-chunks') {
-        const fullBase64 = globalThis.__pendingChunks.join('');
+        const parts = globalThis.__pendingChunks;
         globalThis.__pendingChunks = [];
-        const binary = atob(fullBase64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        let total = 0;
+        for (const p of parts) total += p.length;
+        const bytes = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { bytes.set(p, off); off += p.length; }
         globalThis.__capturedDownloads.push({
           filename: msg.filename,
           data: Array.from(bytes),
@@ -328,6 +338,8 @@ test.describe('Error handling', () => {
 
       if (/^\/rest\/api\/space\//.test(url.pathname)) {
         await route.fulfill({ json: { key: 'TEST', name: 'Test Space' } });
+      } else if (/\/child\/attachment/.test(url.pathname)) {
+        await route.fulfill({ json: { results: [] } });
       } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname)) {
         await route.fulfill({ status: 401, json: { message: 'Unauthorized' } });
       } else if (url.pathname === '/rest/api/content') {
@@ -564,5 +576,98 @@ test.describe('Large zip chunked transfer', () => {
 
     // Clean up override
     await sw.evaluate(() => { delete globalThis.__msgChunkBytes; });
+  });
+});
+
+test.describe('Draw.io diagram export', () => {
+  const DRAWIO_PAGES = [
+    { id: '300', title: 'Architecture', ancestors: [] },
+  ];
+
+  const DRAWIO_PLACEHOLDER_HTML = '<h1>Architecture</h1>'
+    + '<span id="drawio-macro-content-abc123" class="ap-container">Loading...</span>'
+    + '<p>See diagram above.</p>';
+
+  const DRAWIO_CONTENT = {
+    '300': DRAWIO_PLACEHOLDER_HTML,
+  };
+
+  const DRAWIO_ATTACHMENTS = {
+    '300': [
+      { title: 'arch.drawio', _links: { download: '/download/attachments/300/arch.drawio?version=1' } },
+      { title: 'arch.drawio.png', _links: { download: '/download/attachments/300/arch.drawio.png?version=1' } },
+    ],
+  };
+
+  test('page with draw.io diagram: zip contains source, PNG, and markdown references PNG', async ({ context, extensionId }) => {
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(DRAWIO_PAGES, DRAWIO_CONTENT, {
+      pageAttachments: DRAWIO_ATTACHMENTS,
+      attachmentBodies: {
+        'arch.drawio': Buffer.from('<mxfile>diagram-xml</mxfile>'),
+        'arch.drawio.png': Buffer.from('PNG-binary-data'),
+      },
+    }));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+    const allPaths = Object.keys(zip.files);
+
+    // .drawio source in zip
+    expect(allPaths).toContain('images/arch.drawio');
+    const drawioData = await zip.file('images/arch.drawio').async('string');
+    expect(drawioData).toBe('<mxfile>diagram-xml</mxfile>');
+
+    // .drawio.png in zip
+    expect(allPaths).toContain('images/arch.drawio.png');
+    const pngData = await zip.file('images/arch.drawio.png').async('string');
+    expect(pngData).toBe('PNG-binary-data');
+
+    // Markdown references the PNG
+    const md = await zip.file('Architecture.md').async('string');
+    expect(md).toContain('./images/arch.drawio.png');
+
+    // Draw.io placeholder HTML is not in the Markdown output
+    expect(md).not.toContain('drawio-macro-content');
+    expect(md).not.toContain('Loading...');
+  });
+
+  test('page with draw.io diagram and regular image: both appear correctly', async ({ context, extensionId }) => {
+    const pages = [
+      { id: '400', title: 'Mixed', ancestors: [] },
+    ];
+    const content = {
+      '400': '<h1>Mixed</h1>'
+        + '<span id="drawio-macro-content-xyz" class="ap-container">Loading diagram...</span>'
+        + '<img src="/download/attachments/400/photo.png" alt="Photo">',
+    };
+    const pageAttachments = {
+      '400': [
+        { title: 'flow.drawio', _links: { download: '/download/attachments/400/flow.drawio' } },
+        { title: 'flow.drawio.png', _links: { download: '/download/attachments/400/flow.drawio.png' } },
+      ],
+    };
+
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, content, {
+      pageAttachments,
+      attachmentBodies: {
+        'flow.drawio': Buffer.from('<mxfile>flow</mxfile>'),
+        'flow.drawio.png': Buffer.from('flow-png'),
+        'photo.png': Buffer.from('photo-bytes'),
+      },
+    }));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+    const allPaths = Object.keys(zip.files);
+
+    // Draw.io files present
+    expect(allPaths).toContain('images/flow.drawio');
+    expect(allPaths).toContain('images/flow.drawio.png');
+
+    // Regular image also present
+    expect(allPaths).toContain('images/photo.png');
+
+    // Markdown references both
+    const md = await zip.file('Mixed.md').async('string');
+    expect(md).toContain('./images/flow.drawio.png');
+    expect(md).toContain('./images/photo.png');
   });
 });

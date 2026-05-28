@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 const __dir = dirname(fileURLToPath(import.meta.url));
 const utilsSrc = readFileSync(join(__dir, '../../utils.js'), 'utf8');
 const ctx = {};
-runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\n', ctx);
+runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\nthis.replaceDrawioPlaceholders = replaceDrawioPlaceholders;\n', ctx);
 const {
   pageToFilename,
   pageToFolderName,
@@ -20,6 +20,7 @@ const {
   CONFLUENCE_EMOTICON_MAP,
   sanitizeZipPathSegment,
   sanitizeZipFilename,
+  replaceDrawioPlaceholders,
 } = ctx;
 
 describe('pageToFilename', () => {
@@ -334,5 +335,92 @@ describe('replaceEmojis', () => {
   it('does not touch regular attachment images', () => {
     const html = '<img src="/download/attachments/123/diagram.png" alt="Diagram">';
     assert.equal(replaceEmojis(html, mockShortcodeMap), html);
+  });
+});
+
+describe('replaceDrawioPlaceholders', () => {
+  const img = (path, name) => ({ relativePath: path, name });
+
+  it('replaces span placeholder with img tag', () => {
+    const html = '<p>Before</p><span id="drawio-macro-content-abc123" class="ap-container">Loading...</span><p>After</p>';
+    const result = replaceDrawioPlaceholders(html, [img('./images/arch.drawio.png', 'arch')]);
+    assert.equal(result, '<p>Before</p><img src="./images/arch.drawio.png" alt="arch"><p>After</p>');
+  });
+
+  it('replaces old-style drawio-diagram-image img with new img tag', () => {
+    const html = '<img class="drawio-diagram-image" src="data:image/png;base64,abc...">';
+    const result = replaceDrawioPlaceholders(html, [img('./images/flow.drawio.png', 'flow')]);
+    assert.equal(result, '<img src="./images/flow.drawio.png" alt="flow">');
+  });
+
+  it('replaces multiple placeholders in document order', () => {
+    const html = '<span id="drawio-macro-content-1" class="x">A</span><p>text</p><span id="drawio-macro-content-2" class="y">B</span>';
+    const result = replaceDrawioPlaceholders(html, [
+      img('./images/first.drawio.png', 'first'),
+      img('./images/second.drawio.png', 'second'),
+    ]);
+    assert.equal(result, '<img src="./images/first.drawio.png" alt="first"><p>text</p><img src="./images/second.drawio.png" alt="second">');
+  });
+
+  it('returns HTML unchanged when diagramImages is empty', () => {
+    const html = '<p>No diagrams here</p>';
+    assert.equal(replaceDrawioPlaceholders(html, []), html);
+  });
+
+  it('appends imgs when no placeholders exist in HTML', () => {
+    const html = '<p>Content</p>';
+    const result = replaceDrawioPlaceholders(html, [img('./images/d.drawio.png', 'd')]);
+    assert.equal(result, '<p>Content</p>\n<p><img src="./images/d.drawio.png" alt="d"></p>');
+  });
+
+  it('returns HTML unchanged when no diagrams and no placeholders', () => {
+    const html = '<p>Plain content</p>';
+    assert.equal(replaceDrawioPlaceholders(html, []), html);
+  });
+
+  it('appends extra diagrams when more diagrams than placeholders', () => {
+    const html = '<span id="drawio-macro-content-1" class="x">A</span>';
+    const result = replaceDrawioPlaceholders(html, [
+      img('./images/a.drawio.png', 'a'),
+      img('./images/b.drawio.png', 'b'),
+    ]);
+    assert.equal(result, '<img src="./images/a.drawio.png" alt="a">\n<p><img src="./images/b.drawio.png" alt="b"></p>');
+  });
+
+  it('removes extra placeholders when more placeholders than diagrams', () => {
+    const html = '<span id="drawio-macro-content-1" class="x">A</span><span id="drawio-macro-content-2" class="y">B</span>';
+    const result = replaceDrawioPlaceholders(html, [img('./images/only.drawio.png', 'only')]);
+    assert.equal(result, '<img src="./images/only.drawio.png" alt="only">');
+  });
+
+  it('handles span placeholder with nested content', () => {
+    const html = '<span id="drawio-macro-content-nested" class="ap-container"><div><p>Loading diagram...</p></div></span>';
+    const result = replaceDrawioPlaceholders(html, [img('./images/nested.drawio.png', 'nested')]);
+    assert.equal(result, '<img src="./images/nested.drawio.png" alt="nested">');
+  });
+
+  it('removes drawio script blocks even without matching span', () => {
+    const html = '<p>Before</p><script type="text/javascript">var drawioViewerInit = true;</script><p>After</p>';
+    const result = replaceDrawioPlaceholders(html, []);
+    assert.equal(result, '<p>Before</p><p>After</p>');
+  });
+
+  it('preserves non-drawio script blocks', () => {
+    const html = '<p>Before</p><script type="text/javascript">console.log("hello");</script><p>After</p>';
+    const result = replaceDrawioPlaceholders(html, []);
+    assert.equal(result, html);
+  });
+
+  it('handles mixed: span placeholder + old-style img + unmatched diagram', () => {
+    const html = '<span id="drawio-macro-content-1" class="x">X</span><p>gap</p><img class="drawio-diagram-image" src="data:image/png;base64,abc">';
+    const result = replaceDrawioPlaceholders(html, [
+      img('./images/a.drawio.png', 'a'),
+      img('./images/b.drawio.png', 'b'),
+      img('./images/c.drawio.png', 'c'),
+    ]);
+    assert.equal(
+      result,
+      '<img src="./images/a.drawio.png" alt="a"><p>gap</p><img src="./images/b.drawio.png" alt="b">\n<p><img src="./images/c.drawio.png" alt="c"></p>',
+    );
   });
 });

@@ -1,4 +1,4 @@
-/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename */
+/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders */
 
 const UNSAFE_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
@@ -132,6 +132,40 @@ function replaceEmojis(html, shortcodeMap) {
   html = html.replace(TWITTER_EMOJI_IMG_RE, (_match, shortname) => {
     return shortcodeMap[shortname] ?? _match;
   });
+
+  return html;
+}
+
+function replaceDrawioPlaceholders(html, diagramImages) {
+  // 1. Remove draw.io script blocks (contain "drawio" or "DrawioViewer")
+  html = html.replace(/<script[^>]*>[\s\S]*?[Dd]rawio[\s\S]*?<\/script>/g, '');
+
+  if (diagramImages.length === 0) return html;
+
+  let nextIdx = 0;
+  function nextImgTag() {
+    if (nextIdx >= diagramImages.length) return '';
+    const { relativePath, name } = diagramImages[nextIdx++];
+    return `<img src="${relativePath}" alt="${name}">`;
+  }
+
+  // 2. Replace <span id="drawio-macro-content-...">...</span> placeholders
+  html = html.replace(
+    /<span\s+id="drawio-macro-content-[^"]*"[^>]*>[\s\S]*?<\/span>/gi,
+    () => nextImgTag(),
+  );
+
+  // 3. Replace old-style <img class="drawio-diagram-image" ...> inline base64
+  html = html.replace(
+    /<img\s+[^>]*class="drawio-diagram-image"[^>]*>/gi,
+    () => nextImgTag(),
+  );
+
+  // 4. Append any remaining diagrams that couldn't be matched to a placeholder
+  while (nextIdx < diagramImages.length) {
+    const { relativePath, name } = diagramImages[nextIdx++];
+    html += `\n<p><img src="${relativePath}" alt="${name}"></p>`;
+  }
 
   return html;
 }

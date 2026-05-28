@@ -15,6 +15,11 @@ this.runExport = runExport;
 this.safePostMessage = safePostMessage;
 this.buildExtractScript = buildExtractScript;
 this.triggerTextDownload = triggerTextDownload;
+this.triggerDownload = triggerDownload;
+this.fetchPageAttachments = fetchPageAttachments;
+this.downloadDrawioDiagrams = downloadDrawioDiagrams;
+this.LOG_BUFFER = LOG_BUFFER;
+this.LOG_STORAGE_KEY = LOG_STORAGE_KEY;
 `;
 
 function buildMockContext(overrides = {}) {
@@ -27,11 +32,22 @@ function buildMockContext(overrides = {}) {
   let intervalIdCounter = 0;
   const clearedIntervals = [];
 
+  const storage = new Map();
+  const timeouts = new Map();
+  let timeoutIdCounter = 0;
+
   const ctx = {
     importScripts() {},
     console: { log() {}, warn() {} },
     performance: { now: () => 0 },
-    setTimeout(fn) { fn(); return 0; },
+    Uint8Array,
+    setTimeout(fn) {
+      const id = ++timeoutIdCounter;
+      // Fire synchronously to keep tests deterministic; clearTimeout becomes a no-op.
+      fn();
+      return id;
+    },
+    clearTimeout(id) { timeouts.delete(id); },
     setInterval(fn, delay) {
       const id = ++intervalIdCounter;
       intervals.push({ id, fn, delay });
@@ -78,12 +94,25 @@ function buildMockContext(overrides = {}) {
           return [{ result: { contextPath: '', spaceKey: 'TEST' } }];
         },
       },
+      storage: {
+        local: {
+          async get(key) {
+            if (typeof key === 'string') return storage.has(key) ? { [key]: storage.get(key) } : {};
+            return {};
+          },
+          async set(obj) { for (const k of Object.keys(obj)) storage.set(k, obj[k]); },
+          async remove(key) { storage.delete(key); },
+        },
+      },
     },
 
     // Globals normally loaded via importScripts
     JSZip: class {
       file() {}
-      async generateAsync() { return 'base64data'; }
+      async generateAsync(opts) {
+        if (opts?.type === 'uint8array') return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); // empty-zip EOCD sig
+        return 'base64data';
+      }
     },
     EMOJI_SHORTCODE_MAP: {},
     sanitizeZipFilename: (name) => name,
@@ -102,6 +131,13 @@ function buildMockContext(overrides = {}) {
     rewriteInternalLinks: (html) => html,
     escapeParensForMarkdown: (s) => s,
     replaceEmojis: (html) => html,
+    replaceDrawioPlaceholders: (html, imgs) => {
+      if (imgs.length === 0) return html;
+      for (const { relativePath, name } of imgs) {
+        html += `\n<img src="${relativePath}" alt="${name}">`;
+      }
+      return html;
+    },
 
     // Test inspection helpers
     _sendMessageResponses: sendMessageResponses,
@@ -111,6 +147,8 @@ function buildMockContext(overrides = {}) {
     _onConnectListeners: onConnectListeners,
     _intervals: intervals,
     _clearedIntervals: clearedIntervals,
+    _storage: storage,
+    _timeouts: timeouts,
   };
 
   return ctx;
@@ -183,17 +221,21 @@ describe('service worker keepalive during export', () => {
         if (url.includes('/rest/api/content?')) {
           return { ok: true, status: 200, json: async () => ({ results: [{ id: '1', title: 'Home', ancestors: [] }], _links: {} }) };
         }
+        if (url.includes('/child/attachment')) {
+          return { ok: true, status: 200, json: async () => ({ results: [] }) };
+        }
         if (url.includes('/rest/api/content/')) {
           return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>Hello</p>' } } }) };
         }
         return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
       },
     });
-    // Responses for ensureOffscreenDocument ping + convert-html + trigger-download
+    // Responses for ensureOffscreenDocument ping + convert-html + trigger-download (zip + log)
     ctx._sendMessageResponses.push(
       { ready: true },
       { markdown: '# Home' },
-      { ok: true },
+      { ok: true }, // zip
+      { ok: true }, // log file download in finally
     );
     runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
 
@@ -299,6 +341,9 @@ describe('extract script download in multi-chunk export', () => {
           }
           return { ok: true, status: 200, json: async () => ({ results: pages, _links: {} }) };
         }
+        if (url.includes('/child/attachment')) {
+          return { ok: true, status: 200, json: async () => ({ results: [] }) };
+        }
         if (url.includes('/rest/api/content/')) {
           return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>Content</p>' } } }) };
         }
@@ -325,15 +370,24 @@ describe('extract script download in multi-chunk export', () => {
     for (let i = chunkSize; i < pageCount; i++) ctx._sendMessageResponses.push({ markdown: `# Page ${i}` });
     ctx._sendMessageResponses.push({ ok: true }); // zip 2
     ctx._sendMessageResponses.push({ ok: true }); // extract script
+    ctx._sendMessageResponses.push({ ok: true }); // log file
 
     runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
-    const port = { postMessage() {} };
+    const portMsgs = [];
+    const port = { postMessage(m) { portMsgs.push(m); } };
     await ctx.runExport(port, 1, 'https://confluence.example.com/wiki/page');
 
+    const err = portMsgs.find(m => m.type === 'error');
+    assert.ok(!err, `export errored: ${err?.message}`);
     const downloadCalls = ctx._sendMessageCalls.filter(m => m.action === 'trigger-download');
-    assert.equal(downloadCalls.length, 3, 'should have 2 zip downloads + 1 script download');
+    const zipCalls = downloadCalls.filter(m => m.filename.endsWith('.zip'));
+    const scriptCalls = downloadCalls.filter(m => m.filename.endsWith('-extract.sh'));
+    const logCalls = downloadCalls.filter(m => m.filename.endsWith('.log'));
+    assert.equal(zipCalls.length, 2, 'should have 2 zip downloads');
+    assert.equal(scriptCalls.length, 1, 'should have 1 extract script');
+    assert.equal(logCalls.length, 1, 'should have 1 log download');
 
-    const scriptCall = downloadCalls[2];
+    const scriptCall = scriptCalls[0];
     assert.equal(scriptCall.filename, 'Test-Space-extract.sh');
     assert.equal(scriptCall.mimeType, 'text/plain');
     const scriptContent = Buffer.from(scriptCall.base64, 'base64').toString();
@@ -350,13 +404,316 @@ describe('extract script download in multi-chunk export', () => {
       ctx._sendMessageResponses.push({ markdown: `# Page ${i}` });
     }
     ctx._sendMessageResponses.push({ ok: true }); // single zip download
+    ctx._sendMessageResponses.push({ ok: true }); // log file
 
     runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
     const port = { postMessage() {} };
     await ctx.runExport(port, 1, 'https://confluence.example.com/wiki/page');
 
     const downloadCalls = ctx._sendMessageCalls.filter(m => m.action === 'trigger-download');
-    assert.equal(downloadCalls.length, 1, 'should have only 1 zip download, no script');
-    assert.ok(downloadCalls[0].filename.endsWith('.zip'), 'should be a zip file');
+    const zipCalls = downloadCalls.filter(m => m.filename.endsWith('.zip'));
+    const scriptCalls = downloadCalls.filter(m => m.filename.endsWith('-extract.sh'));
+    assert.equal(zipCalls.length, 1, 'should have 1 zip download');
+    assert.equal(scriptCalls.length, 0, 'should have no extract script');
+  });
+});
+
+describe('triggerDownload — Uint8Array encoding path', () => {
+  function captureZipMock(bytes) {
+    return class {
+      file() {}
+      async generateAsync(opts) {
+        assert.equal(opts?.type, 'uint8array', 'must request uint8array, not base64 (memory fix)');
+        return bytes;
+      }
+    };
+  }
+
+  it('requests uint8array from JSZip (no full base64 held in SW)', async () => {
+    const ctx = buildMockContext();
+    ctx.JSZip = captureZipMock(new Uint8Array([1, 2, 3, 4]));
+    ctx._sendMessageResponses.push({ ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.triggerDownload(new ctx.JSZip(), 'small.zip');
+
+    const call = ctx._sendMessageCalls.find(m => m.action === 'trigger-download');
+    assert.ok(call, 'should send trigger-download');
+    const decoded = Buffer.from(call.base64, 'base64');
+    assert.deepEqual(Array.from(decoded), [1, 2, 3, 4], 'base64 must round-trip to original bytes');
+  });
+
+  it('chunks the binary into multiple blob-chunk messages when over threshold', async () => {
+    const ctx = buildMockContext();
+    // Force chunking with a tiny limit; mock zip is 10 bytes
+    ctx.globalThis = { __msgChunkBytes: 4 };
+    const payload = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
+    ctx.JSZip = captureZipMock(payload);
+    // Responses: 3 blob-chunk + 1 trigger-download-from-chunks
+    for (let i = 0; i < 4; i++) ctx._sendMessageResponses.push({ ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.triggerDownload(new ctx.JSZip(), 'big.zip');
+
+    const chunkCalls = ctx._sendMessageCalls.filter(m => m.action === 'blob-chunk');
+    assert.equal(chunkCalls.length, 3, '10 bytes / 4-byte limit = 3 chunks (4+4+2)');
+    // Verify chunk boundaries decode back to original bytes
+    const reassembled = Buffer.concat(chunkCalls.map(c => Buffer.from(c.chunk, 'base64')));
+    assert.deepEqual(Array.from(reassembled), Array.from(payload));
+
+    const finalCall = ctx._sendMessageCalls.find(m => m.action === 'trigger-download-from-chunks');
+    assert.ok(finalCall, 'should finalize with trigger-download-from-chunks');
+    assert.equal(finalCall.filename, 'big.zip');
+  });
+});
+
+describe('persistent debug log', () => {
+  it('downloads the current run log file at end of successful export', async () => {
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        if (url.includes('/rest/api/space/')) return { ok: true, status: 200, json: async () => ({ name: 'Logs Space' }) };
+        if (url.includes('/rest/api/content?')) return { ok: true, status: 200, json: async () => ({ results: [{ id: '1', title: 'Home', ancestors: [] }], _links: {} }) };
+        if (url.includes('/child/attachment')) return { ok: true, status: 200, json: async () => ({ results: [] }) };
+        if (url.includes('/rest/api/content/')) return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>x</p>' } } }) };
+        return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+    });
+    ctx._sendMessageResponses.push({ ready: true }, { markdown: 'x' }, { ok: true }, { ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.runExport({ postMessage() {} }, 1, 'https://w.example.com/p');
+
+    const logCall = ctx._sendMessageCalls
+      .filter(m => m.action === 'trigger-download')
+      .find(m => m.filename.endsWith('.log'));
+    assert.ok(logCall, 'should download a .log file');
+    assert.equal(logCall.mimeType, 'text/plain');
+    const logText = Buffer.from(logCall.base64, 'base64').toString('utf8');
+    assert.ok(logText.includes('EXPORT START'), 'log should include EXPORT START marker');
+    assert.ok(logText.includes('EXPORT DONE'), 'log should include EXPORT DONE marker');
+  });
+
+  it('downloads log even when export fails', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => { throw new Error('boom'); },
+    });
+    ctx._sendMessageResponses.push({ ok: true }); // log
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const portMsgs = [];
+    await ctx.runExport({ postMessage(m) { portMsgs.push(m); } }, 1, 'https://w.example.com/p');
+
+    assert.ok(portMsgs.find(m => m.type === 'error'), 'export should error');
+    const logCall = ctx._sendMessageCalls
+      .filter(m => m.action === 'trigger-download')
+      .find(m => m.filename.endsWith('.log'));
+    assert.ok(logCall, 'log should still be downloaded on crash');
+    const logText = Buffer.from(logCall.base64, 'base64').toString('utf8');
+    assert.ok(logText.includes('EXPORT FAILED'), 'log should record the failure');
+  });
+
+  it('recovers a prior run log from storage at start of next export', async () => {
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        if (url.includes('/rest/api/space/')) return { ok: true, status: 200, json: async () => ({ name: 'S' }) };
+        if (url.includes('/rest/api/content?')) return { ok: true, status: 200, json: async () => ({ results: [{ id: '1', title: 'H', ancestors: [] }], _links: {} }) };
+        if (url.includes('/child/attachment')) return { ok: true, status: 200, json: async () => ({ results: [] }) };
+        if (url.includes('/rest/api/content/')) return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>x</p>' } } }) };
+        return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+    });
+    // Seed storage with a prior crashed-run log
+    ctx._storage.set('ceeLogBuffer', ['prev-line-1', 'prev-line-2']);
+    // Responses: ping + crashed-log download + markdown + zip + current-log
+    ctx._sendMessageResponses.push({ ready: true }, { ok: true }, { markdown: 'x' }, { ok: true }, { ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.runExport({ postMessage() {} }, 1, 'https://w.example.com/p');
+
+    const downloads = ctx._sendMessageCalls
+      .filter(m => m.action === 'trigger-download')
+      .map(m => m.filename);
+    const crashedLog = downloads.find(f => f.startsWith('cee-crashed-') && f.endsWith('.log'));
+    assert.ok(crashedLog, `should download crashed log, got: ${downloads.join(', ')}`);
+    // Storage should be cleared after recovery + post-export
+    assert.equal(ctx._storage.get('ceeLogBuffer'), undefined, 'storage cleared after recovery');
+  });
+});
+
+describe('fetchPageAttachments', () => {
+  it('constructs correct URL with pageId and limit parameter', async () => {
+    const fetchedUrls = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        return { ok: true, status: 200, json: async () => ({ results: [] }) };
+      },
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.fetchPageAttachments('https://wiki.example.com', '42');
+    assert.equal(fetchedUrls.length, 1);
+    assert.equal(fetchedUrls[0], 'https://wiki.example.com/rest/api/content/42/child/attachment?limit=200');
+  });
+
+  it('returns data.results array from API response', async () => {
+    const mockAttachments = [
+      { title: 'arch.drawio', _links: { download: '/download/attachments/42/arch.drawio' } },
+    ];
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ results: mockAttachments }) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageAttachments('https://wiki.example.com', '42');
+    assert.equal(result.length, 1);
+    assert.equal(result[0].title, 'arch.drawio');
+  });
+
+  it('returns empty array when API returns no results', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageAttachments('https://wiki.example.com', '42');
+    assert.ok(Array.isArray(result), 'should return an array');
+    assert.equal(result.length, 0, 'should be empty');
+  });
+
+  it('throws on 401 response', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await assert.rejects(
+      () => ctx.fetchPageAttachments('https://wiki.example.com', '42'),
+      { message: 'Session expired. Reload Confluence and retry.' },
+    );
+  });
+});
+
+describe('downloadDrawioDiagrams', () => {
+  function makeMockZip() {
+    const files = {};
+    return {
+      file(path, data, opts) { files[path] = { data, opts }; },
+      _files: files,
+    };
+  }
+
+  function makeAttachment(title, downloadPath) {
+    return { title, _links: { download: downloadPath ?? `/download/attachments/1/${title}` } };
+  }
+
+  it('downloads .drawio source and .drawio.png preview into zip', async () => {
+    const zip = makeMockZip();
+    const fetchedUrls = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
+      },
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [
+      makeAttachment('arch.drawio'),
+      makeAttachment('arch.drawio.png'),
+    ];
+
+    await ctx.downloadDrawioDiagrams(attachments, '<p>test</p>', 'https://wiki.example.com', 'Home', zip);
+
+    assert.ok(zip._files['Home/images/arch.drawio'], 'should have .drawio source in zip');
+    assert.ok(zip._files['Home/images/arch.drawio.png'], 'should have .drawio.png in zip');
+    assert.ok(fetchedUrls.some(u => u.includes('arch.drawio.png')));
+  });
+
+  it('matches fallback .png preview when .drawio.png not found', async () => {
+    const zip = makeMockZip();
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [
+      makeAttachment('flow.drawio'),
+      makeAttachment('flow.png'),
+    ];
+
+    const result = await ctx.downloadDrawioDiagrams(attachments, '<p>test</p>', 'https://wiki.example.com', '', zip);
+
+    assert.ok(zip._files['images/flow.drawio']);
+    assert.ok(zip._files['images/flow.png']);
+    assert.ok(result.includes('flow.png'), 'HTML should reference the PNG');
+  });
+
+  it('skips .drawio.tmp and drawio-backup- files', async () => {
+    const zip = makeMockZip();
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [
+      makeAttachment('arch.drawio.tmp'),
+      makeAttachment('drawio-backup-arch.drawio'),
+    ];
+
+    const result = await ctx.downloadDrawioDiagrams(attachments, '<p>original</p>', 'https://wiki.example.com', '', zip);
+
+    assert.equal(Object.keys(zip._files).length, 0, 'should not download any files');
+    assert.equal(result, '<p>original</p>', 'HTML should be unchanged');
+  });
+
+  it('returns unmodified HTML when no .drawio attachments exist', async () => {
+    const zip = makeMockZip();
+    const ctx = buildMockContext();
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [
+      makeAttachment('readme.txt'),
+      makeAttachment('photo.png'),
+    ];
+
+    const result = await ctx.downloadDrawioDiagrams(attachments, '<p>hello</p>', 'https://wiki.example.com', '', zip);
+    assert.equal(result, '<p>hello</p>');
+  });
+
+  it('downloads source even when no matching PNG preview exists', async () => {
+    const zip = makeMockZip();
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [makeAttachment('solo.drawio')];
+
+    const result = await ctx.downloadDrawioDiagrams(attachments, '<p>test</p>', 'https://wiki.example.com', 'Page', zip);
+
+    assert.ok(zip._files['Page/images/solo.drawio'], 'should download .drawio source');
+    assert.equal(Object.keys(zip._files).length, 1, 'should only have the source file');
+    assert.equal(result, '<p>test</p>', 'HTML unchanged — no PNG to reference');
+  });
+
+  it('sanitizes filenames via sanitizeZipFilename', async () => {
+    const zip = makeMockZip();
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+    });
+    // Override sanitizeZipFilename to verify it's called
+    ctx.sanitizeZipFilename = (name) => name.replace(/\s+/g, '-');
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const attachments = [
+      makeAttachment('my diagram.drawio'),
+      makeAttachment('my diagram.drawio.png'),
+    ];
+
+    await ctx.downloadDrawioDiagrams(attachments, '<p>test</p>', 'https://wiki.example.com', '', zip);
+
+    assert.ok(zip._files['images/my-diagram.drawio'], 'source filename should be sanitized');
+    assert.ok(zip._files['images/my-diagram.drawio.png'], 'PNG filename should be sanitized');
   });
 });

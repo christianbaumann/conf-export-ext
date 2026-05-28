@@ -5,20 +5,60 @@ const turndown = (() => {
     bulletListMarker: '-',
   });
   td.use(turndownPluginGfm.gfm);
+  td.addRule('tableCell', {
+    filter: ['th', 'td'],
+    replacement: function (content, node) {
+      const sanitized = content
+        .replace(/\r?\n/g, '<br>')
+        .replace(/(`.+?`)|(\|)/g, (match, codeSpan) => {
+          if (codeSpan) return codeSpan;
+          return '\\|';
+        })
+        .trim();
+      const index = Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+      const prefix = index === 0 ? '| ' : ' ';
+      return prefix + sanitized + ' |';
+    },
+  });
   return td;
 })();
 
-const BLOB_REVOKE_DELAY_MS = 1000;
+function normalizeTableHeaders(container) {
+  for (const table of container.querySelectorAll('table')) {
+    // Remove <colgroup> elements — they confuse the GFM plugin's firstChild check
+    for (const cg of table.querySelectorAll('colgroup')) cg.remove();
 
-function base64ToBlob(base64, mimeType = 'application/zip') {
+    const firstRow = table.rows[0];
+    if (!firstRow) continue;
+    const cells = Array.from(firstRow.cells);
+    if (cells.every(c => c.tagName === 'TH')) continue;
+
+    for (const cell of cells) {
+      const th = document.createElement('th');
+      const nonWhitespaceChildren = Array.from(cell.childNodes).filter(
+        n => !(n.nodeType === Node.TEXT_NODE && n.textContent.trim() === '')
+      );
+      if (nonWhitespaceChildren.length === 1 && nonWhitespaceChildren[0].tagName === 'STRONG') {
+        th.innerHTML = nonWhitespaceChildren[0].innerHTML;
+      } else {
+        th.innerHTML = cell.innerHTML;
+      }
+      cell.parentNode.replaceChild(th, cell);
+    }
+  }
+}
+
+const BLOB_REVOKE_DELAY_MS = 1000;
+const DEFAULT_MIME = 'application/zip';
+
+function base64ToBytes(base64) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mimeType });
+  return bytes;
 }
 
-function triggerAnchorDownload(base64, filename, mimeType) {
-  const blob = base64ToBlob(base64, mimeType);
+function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -38,7 +78,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.action === 'convert-html') {
     try {
-      const markdown = turndown.turndown(msg.html);
+      const container = document.createElement('div');
+      container.innerHTML = msg.html;
+      normalizeTableHeaders(container);
+      const markdown = turndown.turndown(container);
       sendResponse({ markdown });
     } catch (err) {
       sendResponse({ markdown: '', error: err.message });
@@ -46,19 +89,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.action === 'blob-chunk') {
-    pendingChunks.push(msg.chunk);
+    pendingChunks.push(base64ToBytes(msg.chunk));
     sendResponse({ ok: true });
     return true;
   }
   if (msg.action === 'trigger-download-from-chunks') {
-    const base64 = pendingChunks.join('');
+    const blob = new Blob(pendingChunks, { type: DEFAULT_MIME });
     pendingChunks = [];
-    triggerAnchorDownload(base64, msg.filename);
+    triggerBlobDownload(blob, msg.filename);
     sendResponse({ ok: true });
     return true;
   }
   if (msg.action === 'trigger-download') {
-    triggerAnchorDownload(msg.base64, msg.filename, msg.mimeType);
+    const blob = new Blob([base64ToBytes(msg.base64)], { type: msg.mimeType ?? DEFAULT_MIME });
+    triggerBlobDownload(blob, msg.filename);
     sendResponse({ ok: true });
     return true;
   }

@@ -2,6 +2,7 @@ const chromeGlobal = { chrome: 'readonly' };
 const browserGlobals = {
   document: 'readonly',
   window: 'readonly',
+  Node: 'readonly',
   URL: 'readonly',
   Blob: 'readonly',
   Uint8Array: 'readonly',
@@ -28,6 +29,8 @@ const swGlobals = {
   clearInterval: 'readonly',
   performance: 'readonly',
   btoa: 'readonly',
+  Uint8Array: 'readonly',
+  clearTimeout: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',
   pageToFolderName: 'readonly',
@@ -36,6 +39,7 @@ const swGlobals = {
   rewriteInternalLinks: 'readonly',
   escapeParensForMarkdown: 'readonly',
   replaceEmojis: 'readonly',
+  replaceDrawioPlaceholders: 'readonly',
   CONFLUENCE_EMOTICON_MAP: 'readonly',
   // from vendor/emoji-map.js (loaded via importScripts)
   EMOJI_SHORTCODE_MAP: 'readonly',

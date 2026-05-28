@@ -1,16 +1,46 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders */
 
 importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js');
 
 const PAGE_LIMIT = 50;
 const FETCH_CONCURRENCY = 5;
-const MSG_CHUNK_BYTES = 32 * 1024 * 1024; // 32 MiB — well under Chrome's 64 MiB sendMessage limit
+// Max binary bytes per blob-chunk message. base64 expansion (~4/3) keeps the
+// encoded payload well under Chrome's 64 MiB sendMessage limit.
+const MSG_CHUNK_BYTES = 24 * 1024 * 1024;
+// Base64-encode in 32 KB sub-chunks to avoid String.fromCharCode arg-count overflow.
+const B64_ENCODE_SUB_BYTES = 0x8000;
 
-// --- Debug logging (filter in SW console: "[CEE]") ---
+// --- Debug logging (filter in SW console: "[CEE]", also persisted to chrome.storage.local) ---
 const DEBUG = true;
 const LOG_PREFIX = '[CEE]';
-function dbg(...args) { if (DEBUG) console.log(LOG_PREFIX, ...args); }
-function dbgWarn(...args) { if (DEBUG) console.warn(LOG_PREFIX, ...args); }
+const LOG_STORAGE_KEY = 'ceeLogBuffer';
+const LOG_FLUSH_INTERVAL_MS = 250;
+const LOG_BUFFER = [];
+let logFlushTimer = null;
+
+function recordLog(level, args) {
+  const text = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
+  LOG_BUFFER.push(`${new Date().toISOString()} ${level} ${text}`);
+  scheduleLogFlush();
+}
+function scheduleLogFlush() {
+  if (logFlushTimer !== null) return;
+  logFlushTimer = setTimeout(flushLog, LOG_FLUSH_INTERVAL_MS);
+}
+async function flushLog() {
+  logFlushTimer = null;
+  try { await chrome.storage.local.set({ [LOG_STORAGE_KEY]: LOG_BUFFER }); } catch { /* storage unavailable */ }
+}
+function dbg(...args) {
+  if (!DEBUG) return;
+  console.log(LOG_PREFIX, ...args);
+  recordLog('LOG', args);
+}
+function dbgWarn(...args) {
+  if (!DEBUG) return;
+  console.warn(LOG_PREFIX, ...args);
+  recordLog('WARN', args);
+}
 function elapsed(t0) { return `${(performance.now() - t0).toFixed(0)}ms`; }
 
 function safePostMessage(port, msg) {
@@ -82,6 +112,69 @@ async function fetchPageContent(baseUrl, pageId) {
   const html = data.body?.view?.value ?? '';
   dbg(`fetchPageContent id=${pageId}`, `status=${res.status}`, `html=${html.length}B`, elapsed(t0));
   return html;
+}
+
+const ATTACHMENT_LIMIT = 200;
+
+async function fetchPageAttachments(baseUrl, pageId) {
+  const url = `${baseUrl}/rest/api/content/${pageId}/child/attachment?limit=${ATTACHMENT_LIMIT}`;
+  const t0 = performance.now();
+  const res = await fetch(url, { credentials: 'include' });
+  if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+  const data = await res.json();
+  dbg(`fetchPageAttachments id=${pageId}`, `count=${(data.results ?? []).length}`, elapsed(t0));
+  return data.results ?? [];
+}
+
+async function downloadDrawioDiagrams(attachments, html, baseUrl, zipFolderPath, zip) {
+  const byTitle = new Map(attachments.map(a => [a.title, a]));
+  const sources = attachments.filter(a =>
+    a.title.endsWith('.drawio') &&
+    !a.title.includes('.tmp') &&
+    !a.title.startsWith('drawio-backup-')
+  );
+  if (sources.length === 0) return html;
+
+  const diagramImages = [];
+
+  for (const src of sources) {
+    const baseName = src.title;
+    const pngName = baseName + '.png';
+    const altPngName = baseName.replace('.drawio', '.png');
+    const pngAttachment = byTitle.get(pngName) ?? byTitle.get(altPngName);
+
+    const subdir = 'images';
+    const srcFilename = sanitizeZipFilename(baseName);
+    const srcPath = zipFolderPath ? `${zipFolderPath}/${subdir}/${srcFilename}` : `${subdir}/${srcFilename}`;
+
+    const srcUrl = baseUrl + src._links.download.split('?')[0];
+    const t0 = performance.now();
+    const srcRes = await fetch(srcUrl, { credentials: 'include' });
+    if (srcRes.ok) {
+      zip.file(srcPath, await srcRes.arrayBuffer(), { binary: true });
+      dbg(`  drawio source ${srcPath}`, elapsed(t0));
+    }
+
+    if (pngAttachment) {
+      const pngFilename = sanitizeZipFilename(pngAttachment.title);
+      const pngPath = zipFolderPath ? `${zipFolderPath}/${subdir}/${pngFilename}` : `${subdir}/${pngFilename}`;
+      const pngUrl = baseUrl + pngAttachment._links.download.split('?')[0];
+      const t1 = performance.now();
+      const pngRes = await fetch(pngUrl, { credentials: 'include' });
+      if (pngRes.ok) {
+        zip.file(pngPath, await pngRes.arrayBuffer(), { binary: true });
+        dbg(`  drawio png ${pngPath}`, elapsed(t1));
+      }
+
+      const diagName = baseName.replace('.drawio', '');
+      diagramImages.push({
+        relativePath: `./${subdir}/${escapeParensForMarkdown(pngFilename)}`,
+        name: diagName,
+      });
+    }
+  }
+
+  return replaceDrawioPlaceholders(html, diagramImages);
 }
 
 const OFFSCREEN_RETRY_LIMIT = 10;
@@ -184,12 +277,17 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      let html = await fetchPageContent(baseUrl, page.id);
+      const [rawHtml, attachments] = await Promise.all([
+        fetchPageContent(baseUrl, page.id),
+        fetchPageAttachments(baseUrl, page.id),
+      ]);
+      let html = rawHtml;
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
       html = rewriteInternalLinks(html, zipPath, pageIndex);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
+      html = await downloadDrawioDiagrams(attachments, html, baseUrl, zipFolder, zip);
       html = await downloadAttachments(html, baseUrl, zipFolder, zip);
 
       const markdown = await htmlToMarkdown(html);
@@ -226,26 +324,35 @@ async function ensureOffscreenDocument() {
 
 const ZIP_CHUNK_SIZE = 50;
 
+function bytesSliceToBase64(bytes, start, end) {
+  let binary = '';
+  for (let i = start; i < end; i += B64_ENCODE_SUB_BYTES) {
+    const stop = Math.min(i + B64_ENCODE_SUB_BYTES, end);
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, stop));
+  }
+  return btoa(binary);
+}
+
 async function triggerDownload(zip, filename) {
   const t0 = performance.now();
-  const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-  dbg(`zip generated "${filename}"`, `base64=${base64.length}B`, elapsed(t0));
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  dbg(`zip generated "${filename}"`, `bytes=${bytes.length}B`, elapsed(t0));
   const chunkBytes = globalThis.__msgChunkBytes ?? MSG_CHUNK_BYTES;
 
   const tSend = performance.now();
-  if (base64.length <= chunkBytes) {
+  if (bytes.length <= chunkBytes) {
     await chrome.runtime.sendMessage({
       action: 'trigger-download',
-      base64,
+      base64: bytesSliceToBase64(bytes, 0, bytes.length),
       filename,
     });
   } else {
-    const numChunks = Math.ceil(base64.length / chunkBytes);
+    const numChunks = Math.ceil(bytes.length / chunkBytes);
     dbg(`sending ${numChunks} message chunks for "${filename}"`);
-    for (let i = 0; i < base64.length; i += chunkBytes) {
+    for (let i = 0; i < bytes.length; i += chunkBytes) {
       await chrome.runtime.sendMessage({
         action: 'blob-chunk',
-        chunk: base64.slice(i, i + chunkBytes),
+        chunk: bytesSliceToBase64(bytes, i, Math.min(i + chunkBytes, bytes.length)),
       });
     }
     await chrome.runtime.sendMessage({
@@ -292,12 +399,46 @@ async function triggerTextDownload(text, filename) {
 
 const KEEPALIVE_INTERVAL_MS = 25000;
 
+async function recoverPriorRunLog() {
+  try {
+    const stored = await chrome.storage.local.get(LOG_STORAGE_KEY);
+    const prior = stored?.[LOG_STORAGE_KEY];
+    if (Array.isArray(prior) && prior.length > 0) {
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const filename = `cee-crashed-${ts}.log`;
+      dbgWarn(`recovered ${prior.length} log lines from prior run → ${filename}`);
+      await triggerTextDownload(prior.join('\n') + '\n', filename);
+      await chrome.storage.local.remove(LOG_STORAGE_KEY);
+    }
+  } catch (err) {
+    dbgWarn('log recovery failed', err.message);
+  }
+}
+
+async function downloadCurrentLog(safeName) {
+  if (LOG_BUFFER.length === 0) return;
+  if (logFlushTimer !== null) { clearTimeout(logFlushTimer); logFlushTimer = null; }
+  const filename = `${safeName ?? 'cee'}-export.log`;
+  try {
+    await triggerTextDownload(LOG_BUFFER.join('\n') + '\n', filename);
+    try { await chrome.storage.local.remove(LOG_STORAGE_KEY); } catch { /* ignore */ }
+    LOG_BUFFER.length = 0;
+  } catch (err) {
+    dbgWarn('log download failed', err.message);
+  }
+}
+
 async function runExport(port, tabId, tabUrl) {
+  LOG_BUFFER.length = 0;
   const exportT0 = performance.now();
-  dbg('=== EXPORT START ===', { tabId, tabUrl });
   const keepaliveId = setInterval(() => { chrome.runtime.getPlatformInfo(); }, KEEPALIVE_INTERVAL_MS);
+  let safeName = null;
   try {
   safePostMessage(port, { type: 'progress', message: 'Detecting space…' });
+
+  await ensureOffscreenDocument();
+  await recoverPriorRunLog();
+  dbg('=== EXPORT START ===', { tabId, tabUrl });
 
   const { baseUrl, spaceKey } = await detectConfluenceContext(tabId, tabUrl);
   dbg('detected space', { baseUrl, spaceKey });
@@ -309,10 +450,8 @@ async function runExport(port, tabId, tabUrl) {
     safePostMessage(port, { type: 'progress', message: `Found ${count} pages…` });
   });
 
-  const safeName = sanitizeSpaceName(spaceName);
+  safeName = sanitizeSpaceName(spaceName);
   const pageIndex = buildPageIndex(pages);
-
-  await ensureOffscreenDocument();
   dbg('offscreen document ready');
   const chunks = [];
   for (let i = 0; i < pages.length; i += ZIP_CHUNK_SIZE) {
@@ -352,5 +491,6 @@ async function runExport(port, tabId, tabUrl) {
     safePostMessage(port, { type: 'error', message: err.message });
   } finally {
     clearInterval(keepaliveId);
+    await downloadCurrentLog(safeName);
   }
 }
