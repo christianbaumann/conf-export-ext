@@ -469,6 +469,21 @@ describe('addCommentsToHtml', () => {
     assert.ok(result.includes('Mid<ul><li><strong>Bob Meyer</strong> (2026-03-02): Deep</li></ul>'));
   });
 
+  it('nests reply-to-reply under its direct parent regardless of ancestor order', () => {
+    const c2 = comment('2', { body: '<p>Mid</p>' });
+    c2.ancestors = [{ id: '1', type: 'comment' }];
+    const c3 = comment('3', { body: '<p>Deep</p>' });
+    c3.ancestors = [{ id: '2', type: 'comment' }, { id: '1', type: 'comment' }];
+    const result = addCommentsToHtml('', [comment('1'), c2, c3]);
+    assert.ok(result.includes('Mid<ul><li><strong>Bob Meyer</strong> (2026-03-02): Deep</li></ul>'));
+  });
+
+  it('omits parentheses when a comment has neither date nor flags', () => {
+    const c = comment('1');
+    delete c.history.createdDate;
+    assert.ok(addCommentsToHtml('', [c]).includes('<li><strong>Bob Meyer</strong>: Nice page</li>'));
+  });
+
   it('treats a reply whose parent is missing as a top-level comment', () => {
     const result = addCommentsToHtml('', [comment('2', { parentId: '99' })]);
     assert.equal(result, '\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page</li></ul>');
@@ -551,6 +566,18 @@ describe('addCommentsToHtml — inline comments', () => {
       '<p>Body</p>\n<h2>Comments</h2><ul><li><strong>Anna Kurz</strong> (2026-03-01, inline, anchor removed)'
         + ' on &quot;old &lt;text&gt;&quot;: Remark</li></ul>',
     );
+  });
+
+  it('does not claim a removed anchor for resolved inline comments without marker', () => {
+    const result = addCommentsToHtml('', [inline('1', 'gone', { resolved: true })]);
+    assert.ok(result.includes('<strong>Anna Kurz</strong> (2026-03-01, resolved, inline) on &quot;marked&quot;: Remark'));
+  });
+
+  it('handles location "resolved" like an inline comment', () => {
+    const c = inline('1', 'r1', { resolved: true });
+    c.extensions.location = 'resolved';
+    const result = addCommentsToHtml(marker('r1'), [c]);
+    assert.ok(result.includes('data-footnote="c1"'));
   });
 
   it('leaves markers without matching comment unchanged', () => {

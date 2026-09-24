@@ -189,18 +189,32 @@ const SPAN_OPEN_TAG_RE = /<span\b[^>]*>/gi;
 const INLINE_MARKER_CLASS_RE = /\bclass="[^"]*\binline-comment-marker\b[^"]*"/i;
 const DATA_REF_RE = /\bdata-ref="([^"]*)"/i;
 const FOOTNOTE_ID_PREFIX = 'c';
+const INLINE_LOCATIONS = new Set(['inline', 'resolved']);
 
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function ancestorDepth(byId, ancestor) {
+  return byId.get(ancestor.id).comment.ancestors?.length ?? 0;
+}
+
+function isInlineComment(comment) {
+  return INLINE_LOCATIONS.has(comment.extensions?.location);
+}
+
+function isResolved(comment) {
+  return comment.extensions?.resolution?.status === 'resolved';
 }
 
 function buildCommentTree(comments) {
   const byId = new Map(comments.map(c => [c.id, { comment: c, replies: [] }]));
   const roots = [];
   for (const node of byId.values()) {
+    // Direct parent = deepest known ancestor; the API's ancestor order is not reliable for comments.
     const parent = (node.comment.ancestors ?? [])
       .filter(a => a.type === 'comment' && byId.has(a.id))
-      .at(-1);
+      .reduce((deepest, a) => (!deepest || ancestorDepth(byId, a) > ancestorDepth(byId, deepest) ? a : deepest), null);
     if (parent) byId.get(parent.id).replies.push(node);
     else roots.push(node);
   }
@@ -210,8 +224,8 @@ function buildCommentTree(comments) {
 function commentHeader(comment, extraMeta = []) {
   const author = escapeHtml(comment.history?.createdBy?.displayName ?? UNKNOWN_AUTHOR);
   const date = (comment.history?.createdDate ?? '').slice(0, ISO_DATE_LENGTH);
-  const resolved = comment.extensions?.resolution?.status === 'resolved' ? ['resolved'] : [];
-  return `<strong>${author}</strong> (${[date, ...resolved, ...extraMeta].join(', ')})`;
+  const meta = [date, ...(isResolved(comment) ? ['resolved'] : []), ...extraMeta].filter(Boolean);
+  return meta.length > 0 ? `<strong>${author}</strong> (${meta.join(', ')})` : `<strong>${author}</strong>`;
 }
 
 function commentBody(comment) {
@@ -226,7 +240,7 @@ function commentThreadHtml({ comment, replies }) {
 
 function orphanThreadHtml({ comment, replies }) {
   const selection = escapeHtml(comment.extensions?.inlineProperties?.originalSelection ?? '');
-  const header = commentHeader(comment, ['inline', 'anchor removed']);
+  const header = commentHeader(comment, isResolved(comment) ? ['inline'] : ['inline', 'anchor removed']);
   return `${header} on &quot;${selection}&quot;:${commentBody(comment)}${commentListHtml(replies)}`;
 }
 
@@ -273,12 +287,12 @@ function addCommentsToHtml(html, comments) {
   const sectionItems = [];
 
   for (const node of buildCommentTree(comments)) {
-    const ext = node.comment.extensions;
-    const ref = ext?.location === 'inline' ? ext.inlineProperties?.markerRef : null;
+    const inline = isInlineComment(node.comment);
+    const ref = inline ? node.comment.extensions.inlineProperties?.markerRef : null;
     if (ref && markerOrder.includes(ref)) {
       if (!inlineByRef.has(ref)) inlineByRef.set(ref, []);
       inlineByRef.get(ref).push(node);
-    } else if (ext?.location === 'inline') {
+    } else if (inline) {
       sectionItems.push(orphanThreadHtml(node));
     } else {
       sectionItems.push(commentThreadHtml(node));

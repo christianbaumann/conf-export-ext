@@ -139,7 +139,17 @@ async function fetchPageComments(baseUrl, pageId) {
       `&expand=${COMMENT_EXPAND}&limit=${COMMENT_LIMIT}&start=${start}`;
     const res = await fetch(url, { credentials: 'include' });
     if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
-    const data = await res.json();
+    if (!res.ok) {
+      dbgWarn(`fetchPageComments id=${pageId} FAILED`, `status=${res.status}`);
+      break;
+    }
+    let data;
+    try {
+      data = await res.json();
+    } catch (err) {
+      dbgWarn(`fetchPageComments id=${pageId} invalid JSON`, err.message);
+      break;
+    }
     const results = data.results ?? [];
     comments.push(...results);
     if (!data._links?.next || results.length === 0) break;
@@ -305,13 +315,13 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
         fetchPageAttachments(baseUrl, page.id),
         fetchPageComments(baseUrl, page.id),
       ]);
-      let html = addCommentsToHtml(rawHtml, comments);
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
+      let html = await downloadDrawioDiagrams(attachments, rawHtml, baseUrl, zipFolder, zip);
+      html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
-      html = await downloadDrawioDiagrams(attachments, html, baseUrl, zipFolder, zip);
       html = await downloadAttachments(html, baseUrl, zipFolder, zip);
 
       const markdown = await htmlToMarkdown(html);

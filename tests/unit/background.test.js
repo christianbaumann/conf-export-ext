@@ -645,6 +645,28 @@ describe('fetchPageComments', () => {
     assert.equal(result.length, 0);
   });
 
+  it('returns comments collected so far when a later request fails', async () => {
+    const responses = [
+      { ok: true, status: 200, json: async () => ({ results: [{ id: '1' }], _links: { next: 'x' } }) },
+      { ok: false, status: 500, json: async () => { throw new SyntaxError('Unexpected token <'); } },
+    ];
+    const ctx = buildMockContext({ fetch: async () => responses.shift() });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageComments('https://wiki.example.com', '42');
+    assert.deepEqual(Array.from(result, c => c.id), ['1']);
+  });
+
+  it('returns empty array when the response is not JSON', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageComments('https://wiki.example.com', '42');
+    assert.equal(result.length, 0);
+  });
+
   it('throws on 401 response', async () => {
     const ctx = buildMockContext({
       fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
@@ -655,6 +677,38 @@ describe('fetchPageComments', () => {
       () => ctx.fetchPageComments('https://wiki.example.com', '42'),
       { message: 'Session expired. Reload Confluence and retry.' },
     );
+  });
+});
+
+describe('comment section placement in page HTML', () => {
+  it('adds comments after unmatched draw.io diagrams were appended', async () => {
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        if (url.includes('/rest/api/space/')) return { ok: true, status: 200, json: async () => ({ name: 'S' }) };
+        if (url.includes('/rest/api/content?')) {
+          return { ok: true, status: 200, json: async () => ({ results: [{ id: '1', title: 'P', ancestors: [] }], _links: {} }) };
+        }
+        if (url.includes('/child/attachment')) {
+          return { ok: true, status: 200, json: async () => ({ results: [
+            { title: 'd.drawio', _links: { download: '/download/attachments/1/d.drawio' } },
+            { title: 'd.drawio.png', _links: { download: '/download/attachments/1/d.drawio.png' } },
+          ] }) };
+        }
+        if (url.includes('/child/comment')) return { ok: true, status: 200, json: async () => ({ results: [{ id: 'c' }] }) };
+        if (url.includes('/rest/api/content/')) {
+          return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>Body</p>' } } }) };
+        }
+        return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+      },
+    });
+    ctx.addCommentsToHtml = (html, comments) => (comments.length ? `${html}<h2>Comments</h2>` : html);
+    ctx._sendMessageResponses.push({ ready: true }, { markdown: '' }, { ok: true }, { ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.runExport({ postMessage() {} }, 1, 'https://wiki.example.com/x');
+
+    const { html } = ctx._sendMessageCalls.find(m => m.action === 'convert-html');
+    assert.ok(html.indexOf('d.drawio.png') < html.indexOf('<h2>Comments</h2>'), html);
   });
 });
 
