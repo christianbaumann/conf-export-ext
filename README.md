@@ -9,7 +9,7 @@ Chrome extension that exports an entire Confluence space to Markdown files, pack
 - Downloads images and attachments into per-page subdirectories
 - Rewrites internal Confluence links to relative Markdown paths
 - Replaces Confluence emoticons and Twitter emojis with Unicode
-- Exports page comments with their replies into a `## Comments` section at the end of each page
+- Exports comments with their replies: page comments go into a `## Comments` section, inline comments become Markdown footnotes (`[^c1]`) at the highlighted text; resolved comments are marked
 - Automatically chunks large spaces into multiple zip files (50 pages each)
 
 ## Usage

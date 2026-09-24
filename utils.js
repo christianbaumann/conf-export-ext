@@ -185,6 +185,10 @@ function rewriteInternalLinks(html, sourceZipPath, pageIndex) {
 const UNKNOWN_AUTHOR = 'Unknown';
 const ISO_DATE_LENGTH = 10;
 const SINGLE_PARAGRAPH_RE = /^\s*<p>((?:(?!<\/?p[\s>])[\s\S])*)<\/p>\s*$/;
+const SPAN_OPEN_TAG_RE = /<span\b[^>]*>/gi;
+const INLINE_MARKER_CLASS_RE = /\bclass="[^"]*\binline-comment-marker\b[^"]*"/i;
+const DATA_REF_RE = /\bdata-ref="([^"]*)"/i;
+const FOOTNOTE_ID_PREFIX = 'c';
 
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -203,10 +207,11 @@ function buildCommentTree(comments) {
   return roots;
 }
 
-function commentHeader(comment) {
+function commentHeader(comment, extraMeta = []) {
   const author = escapeHtml(comment.history?.createdBy?.displayName ?? UNKNOWN_AUTHOR);
   const date = (comment.history?.createdDate ?? '').slice(0, ISO_DATE_LENGTH);
-  return `<strong>${author}</strong> (${date}):`;
+  const resolved = comment.extensions?.resolution?.status === 'resolved' ? ['resolved'] : [];
+  return `<strong>${author}</strong> (${[date, ...resolved, ...extraMeta].join(', ')})`;
 }
 
 function commentBody(comment) {
@@ -215,19 +220,82 @@ function commentBody(comment) {
   return single ? ` ${single[1]}` : body;
 }
 
+function commentThreadHtml({ comment, replies }) {
+  return `${commentHeader(comment)}:${commentBody(comment)}${commentListHtml(replies)}`;
+}
+
+function orphanThreadHtml({ comment, replies }) {
+  const selection = escapeHtml(comment.extensions?.inlineProperties?.originalSelection ?? '');
+  const header = commentHeader(comment, ['inline', 'anchor removed']);
+  return `${header} on &quot;${selection}&quot;:${commentBody(comment)}${commentListHtml(replies)}`;
+}
+
+function listHtml(items) {
+  return items.length === 0 ? '' : `<ul>${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
+}
+
 function commentListHtml(nodes) {
-  if (nodes.length === 0) return '';
-  const items = nodes.map(({ comment, replies }) =>
-    `<li>${commentHeader(comment)}${commentBody(comment)}${commentListHtml(replies)}</li>`);
-  return `<ul>${items.join('')}</ul>`;
+  return listHtml(nodes.map(commentThreadHtml));
+}
+
+function findInlineMarkers(html) {
+  const markers = [];
+  for (const m of html.matchAll(SPAN_OPEN_TAG_RE)) {
+    const ref = INLINE_MARKER_CLASS_RE.test(m[0]) && m[0].match(DATA_REF_RE)?.[1];
+    if (ref) markers.push({ ref, index: m.index, tag: m[0] });
+  }
+  return markers;
+}
+
+function annotateMarkers(html, markers, footnoteIdsByRef) {
+  const lastByRef = new Map(markers.map(m => [m.ref, m]));
+  let result = html;
+  for (const marker of [...lastByRef.values()].sort((a, b) => b.index - a.index)) {
+    const ids = footnoteIdsByRef.get(marker.ref);
+    if (!ids) continue;
+    const tag = marker.tag.replace(/>$/, ` data-footnote="${ids.join(' ')}">`);
+    result = result.slice(0, marker.index) + tag + result.slice(marker.index + marker.tag.length);
+  }
+  return result;
 }
 
 /**
- * Append a "Comments" section with threaded page comments to the page HTML.
+ * Add comments to the page HTML: inline comments become footnotes anchored at their
+ * marker span, page comments and orphaned inline comments go into a "Comments" section.
  * @param {string} html - Page body.view HTML
  * @param {Object[]} comments - Comments from /rest/api/content/{id}/child/comment (depth=all)
  */
 function addCommentsToHtml(html, comments) {
   if (comments.length === 0) return html;
-  return `${html}\n<h2>Comments</h2>${commentListHtml(buildCommentTree(comments))}`;
+  const markers = findInlineMarkers(html);
+  const markerOrder = [...new Set(markers.map(m => m.ref))];
+  const inlineByRef = new Map();
+  const sectionItems = [];
+
+  for (const node of buildCommentTree(comments)) {
+    const ext = node.comment.extensions;
+    const ref = ext?.location === 'inline' ? ext.inlineProperties?.markerRef : null;
+    if (ref && markerOrder.includes(ref)) {
+      if (!inlineByRef.has(ref)) inlineByRef.set(ref, []);
+      inlineByRef.get(ref).push(node);
+    } else if (ext?.location === 'inline') {
+      sectionItems.push(orphanThreadHtml(node));
+    } else {
+      sectionItems.push(commentThreadHtml(node));
+    }
+  }
+
+  const footnoteIdsByRef = new Map();
+  const footnotes = [];
+  for (const ref of markerOrder.filter(r => inlineByRef.has(r))) {
+    const ids = inlineByRef.get(ref).map(node => {
+      const id = `${FOOTNOTE_ID_PREFIX}${footnotes.length + 1}`;
+      footnotes.push(`<div class="cee-footnote" data-id="${id}">${commentThreadHtml(node)}</div>`);
+      return id;
+    });
+    footnoteIdsByRef.set(ref, ids);
+  }
+
+  const section = sectionItems.length > 0 ? `<h2>Comments</h2>${listHtml(sectionItems)}` : '';
+  return `${annotateMarkers(html, markers, footnoteIdsByRef)}\n${section}${footnotes.join('')}`;
 }

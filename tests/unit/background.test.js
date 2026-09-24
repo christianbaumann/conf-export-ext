@@ -598,7 +598,8 @@ describe('fetchPageAttachments', () => {
 
 describe('fetchPageComments', () => {
   const COMMENT_URL = 'https://wiki.example.com/rest/api/content/42/child/comment'
-    + '?location=footer&depth=all&expand=body.view,history,ancestors&limit=100';
+    + '?location=footer&location=inline&location=resolved&depth=all'
+    + '&expand=body.view,history,ancestors,extensions.inlineProperties,extensions.resolution&limit=100';
 
   it('constructs URL with location, depth, expand, limit and start', async () => {
     const fetchedUrls = [];

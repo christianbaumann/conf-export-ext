@@ -127,6 +127,7 @@ async function fetchPageAttachments(baseUrl, pageId) {
 }
 
 const COMMENT_LIMIT = 100;
+const COMMENT_EXPAND = 'body.view,history,ancestors,extensions.inlineProperties,extensions.resolution';
 
 async function fetchPageComments(baseUrl, pageId) {
   const comments = [];
@@ -134,7 +135,8 @@ async function fetchPageComments(baseUrl, pageId) {
   const t0 = performance.now();
   while (true) {
     const url = `${baseUrl}/rest/api/content/${pageId}/child/comment` +
-      `?location=footer&depth=all&expand=body.view,history,ancestors&limit=${COMMENT_LIMIT}&start=${start}`;
+      '?location=footer&location=inline&location=resolved&depth=all' +
+      `&expand=${COMMENT_EXPAND}&limit=${COMMENT_LIMIT}&start=${start}`;
     const res = await fetch(url, { credentials: 'include' });
     if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
     const data = await res.json();

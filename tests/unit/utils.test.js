@@ -490,3 +490,83 @@ describe('addCommentsToHtml', () => {
     assert.ok(addCommentsToHtml('', [c]).includes('<strong>Unknown</strong>'));
   });
 });
+
+describe('addCommentsToHtml — inline comments', () => {
+  function inline(id, ref, { author = 'Anna Kurz', body = '<p>Remark</p>', selection = 'marked', resolved = false, parentId } = {}) {
+    return {
+      id,
+      type: 'comment',
+      body: { view: { value: body } },
+      history: { createdBy: { displayName: author }, createdDate: '2026-03-01T10:00:00.000Z' },
+      ancestors: parentId ? [{ id: parentId, type: 'comment' }] : [],
+      extensions: {
+        location: 'inline',
+        inlineProperties: { markerRef: ref, originalSelection: selection },
+        resolution: { status: resolved ? 'resolved' : 'open' },
+      },
+    };
+  }
+  const marker = (ref, text = 'marked') => `<span class="inline-comment-marker" data-ref="${ref}">${text}</span>`;
+
+  it('annotates the marker and appends a footnote definition without a Comments section', () => {
+    const result = addCommentsToHtml(`<p>A ${marker('r1')} b</p>`, [inline('1', 'r1')]);
+    assert.equal(
+      result,
+      '<p>A <span class="inline-comment-marker" data-ref="r1" data-footnote="c1">marked</span> b</p>'
+        + '\n<div class="cee-footnote" data-id="c1"><strong>Anna Kurz</strong> (2026-03-01): Remark</div>',
+    );
+  });
+
+  it('numbers footnotes in document order, not API order', () => {
+    const result = addCommentsToHtml(`${marker('first')}${marker('second')}`, [inline('1', 'second'), inline('2', 'first')]);
+    assert.ok(result.includes('data-ref="first" data-footnote="c1"'));
+    assert.ok(result.includes('data-ref="second" data-footnote="c2"'));
+    assert.ok(result.indexOf('data-id="c1"') < result.indexOf('data-id="c2"'));
+  });
+
+  it('annotates only the last span when a selection spans several markers', () => {
+    const result = addCommentsToHtml(`${marker('r1', 'a')}<strong>${marker('r1', 'b')}</strong>`, [inline('1', 'r1')]);
+    assert.ok(result.startsWith('<span class="inline-comment-marker" data-ref="r1">a</span>'));
+    assert.ok(result.includes('<strong><span class="inline-comment-marker" data-ref="r1" data-footnote="c1">b</span></strong>'));
+  });
+
+  it('puts replies to an inline comment into its footnote', () => {
+    const result = addCommentsToHtml(marker('r1'), [
+      inline('1', 'r1'),
+      inline('2', 'r1', { author: 'Bob Meyer', body: '<p>Reply</p>', parentId: '1' }),
+    ]);
+    assert.ok(result.endsWith('<div class="cee-footnote" data-id="c1"><strong>Anna Kurz</strong> (2026-03-01): Remark'
+      + '<ul><li><strong>Bob Meyer</strong> (2026-03-01): Reply</li></ul></div>'));
+  });
+
+  it('marks resolved comments', () => {
+    const result = addCommentsToHtml(marker('r1'), [inline('1', 'r1', { resolved: true })]);
+    assert.ok(result.includes('<strong>Anna Kurz</strong> (2026-03-01, resolved): Remark'));
+  });
+
+  it('lists inline comments without marker in the Comments section with their selection', () => {
+    const result = addCommentsToHtml('<p>Body</p>', [inline('1', 'gone', { selection: 'old <text>' })]);
+    assert.equal(
+      result,
+      '<p>Body</p>\n<h2>Comments</h2><ul><li><strong>Anna Kurz</strong> (2026-03-01, inline, anchor removed)'
+        + ' on &quot;old &lt;text&gt;&quot;: Remark</li></ul>',
+    );
+  });
+
+  it('leaves markers without matching comment unchanged', () => {
+    const html = `<p>${marker('r9')}</p>`;
+    assert.equal(addCommentsToHtml(html, []), html);
+  });
+
+  it('references every inline thread anchored to the same marker', () => {
+    const result = addCommentsToHtml(marker('r1'), [inline('1', 'r1'), inline('2', 'r1')]);
+    assert.ok(result.includes('data-footnote="c1 c2"'));
+    assert.ok(result.includes('data-id="c1"') && result.includes('data-id="c2"'));
+  });
+
+  it('places the Comments section before footnote definitions', () => {
+    const footer = { ...inline('1', null), extensions: { location: 'footer' } };
+    const result = addCommentsToHtml(marker('r1'), [footer, inline('2', 'r1')]);
+    assert.ok(result.indexOf('<h2>Comments</h2>') < result.indexOf('class="cee-footnote"'));
+  });
+});

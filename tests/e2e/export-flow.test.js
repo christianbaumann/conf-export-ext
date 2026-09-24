@@ -705,4 +705,27 @@ test.describe('Comment export', () => {
     expect(md).toContain('## Comments');
     expect(md).toMatch(/-\s+\*\*Bob Meyer\*\* \(2026-03-02\): Nice page\n\s+-\s+\*\*Anna Kurz\*\* \(2026-03-03\): Agreed/);
   });
+
+  test('inline comments become footnotes at the marked text', async ({ context, extensionId }) => {
+    const pages = [{ id: '501', title: 'Annotated', ancestors: [] }];
+    const content = {
+      '501': '<p>The <span class="inline-comment-marker" data-ref="abc">budget</span> is fixed.</p>',
+    };
+    const inlineComment = {
+      ...comment('10', 'Anna Kurz', '2026-03-01T10:00:00.000+01:00', '<p>Which budget?</p>'),
+      extensions: {
+        location: 'inline',
+        inlineProperties: { markerRef: 'abc', originalSelection: 'budget' },
+        resolution: { status: 'resolved' },
+      },
+    };
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, content, { pageComments: { '501': [inlineComment] } }));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+    const md = await zip.file('Annotated.md').async('string');
+
+    expect(md).toContain('The budget[^c1] is fixed.');
+    expect(md).toContain('[^c1]: **Anna Kurz** (2026-03-01, resolved): Which budget?');
+    expect(md).not.toContain('## Comments');
+  });
 });
