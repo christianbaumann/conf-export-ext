@@ -17,6 +17,7 @@ this.buildExtractScript = buildExtractScript;
 this.triggerTextDownload = triggerTextDownload;
 this.triggerDownload = triggerDownload;
 this.fetchPageAttachments = fetchPageAttachments;
+this.fetchPageComments = fetchPageComments;
 this.downloadDrawioDiagrams = downloadDrawioDiagrams;
 this.LOG_BUFFER = LOG_BUFFER;
 this.LOG_STORAGE_KEY = LOG_STORAGE_KEY;
@@ -131,6 +132,7 @@ function buildMockContext(overrides = {}) {
     rewriteInternalLinks: (html) => html,
     escapeParensForMarkdown: (s) => s,
     replaceEmojis: (html) => html,
+    addCommentsToHtml: (html) => html,
     replaceDrawioPlaceholders: (html, imgs) => {
       if (imgs.length === 0) return html;
       for (const { relativePath, name } of imgs) {
@@ -589,6 +591,67 @@ describe('fetchPageAttachments', () => {
 
     await assert.rejects(
       () => ctx.fetchPageAttachments('https://wiki.example.com', '42'),
+      { message: 'Session expired. Reload Confluence and retry.' },
+    );
+  });
+});
+
+describe('fetchPageComments', () => {
+  const COMMENT_URL = 'https://wiki.example.com/rest/api/content/42/child/comment'
+    + '?location=footer&depth=all&expand=body.view,history,ancestors&limit=100';
+
+  it('constructs URL with location, depth, expand, limit and start', async () => {
+    const fetchedUrls = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        return { ok: true, status: 200, json: async () => ({ results: [], _links: {} }) };
+      },
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await ctx.fetchPageComments('https://wiki.example.com', '42');
+    assert.deepEqual(fetchedUrls, [`${COMMENT_URL}&start=0`]);
+  });
+
+  it('follows pagination until no next link is present', async () => {
+    const fetchedUrls = [];
+    const responses = [
+      { results: [{ id: '1' }, { id: '2' }], _links: { next: '/rest/api/content/42/child/comment?start=2' } },
+      { results: [{ id: '3' }], _links: {} },
+    ];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        const data = responses.shift();
+        return { ok: true, status: 200, json: async () => data };
+      },
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageComments('https://wiki.example.com', '42');
+    assert.deepEqual(Array.from(result, c => c.id), ['1', '2', '3']);
+    assert.deepEqual(fetchedUrls, [`${COMMENT_URL}&start=0`, `${COMMENT_URL}&start=2`]);
+  });
+
+  it('returns empty array when API returns no results', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    const result = await ctx.fetchPageComments('https://wiki.example.com', '42');
+    assert.equal(result.length, 0);
+  });
+
+  it('throws on 401 response', async () => {
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+
+    await assert.rejects(
+      () => ctx.fetchPageComments('https://wiki.example.com', '42'),
       { message: 'Session expired. Reload Confluence and retry.' },
     );
   });

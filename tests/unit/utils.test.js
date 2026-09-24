@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 const __dir = dirname(fileURLToPath(import.meta.url));
 const utilsSrc = readFileSync(join(__dir, '../../utils.js'), 'utf8');
 const ctx = {};
-runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\nthis.replaceDrawioPlaceholders = replaceDrawioPlaceholders;\n', ctx);
+runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\nthis.replaceDrawioPlaceholders = replaceDrawioPlaceholders;\nthis.addCommentsToHtml = addCommentsToHtml;\n', ctx);
 const {
   pageToFilename,
   pageToFolderName,
@@ -21,6 +21,7 @@ const {
   sanitizeZipPathSegment,
   sanitizeZipFilename,
   replaceDrawioPlaceholders,
+  addCommentsToHtml,
 } = ctx;
 
 describe('pageToFilename', () => {
@@ -422,5 +423,70 @@ describe('replaceDrawioPlaceholders', () => {
       result,
       '<img src="./images/a.drawio.png" alt="a"><p>gap</p><img src="./images/b.drawio.png" alt="b">\n<p><img src="./images/c.drawio.png" alt="c"></p>',
     );
+  });
+});
+
+describe('addCommentsToHtml', () => {
+  function comment(id, { author = 'Bob Meyer', date = '2026-03-02T10:00:00.000+01:00', body = '<p>Nice page</p>', parentId } = {}) {
+    return {
+      id,
+      type: 'comment',
+      body: { view: { value: body } },
+      history: { createdBy: { displayName: author }, createdDate: date },
+      ancestors: parentId ? [{ id: parentId, type: 'comment' }] : [],
+      extensions: { location: 'footer' },
+    };
+  }
+
+  it('returns html unchanged when there are no comments', () => {
+    assert.equal(addCommentsToHtml('<p>Body</p>', []), '<p>Body</p>');
+  });
+
+  it('appends a comments section with author, date and single-paragraph body inline', () => {
+    const result = addCommentsToHtml('<p>Body</p>', [comment('1')]);
+    assert.equal(
+      result,
+      '<p>Body</p>\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page</li></ul>',
+    );
+  });
+
+  it('nests replies under their parent comment', () => {
+    const result = addCommentsToHtml('', [
+      comment('1'),
+      comment('2', { author: 'Anna Kurz', date: '2026-03-03T09:00:00.000Z', body: '<p>Reply</p>', parentId: '1' }),
+    ]);
+    assert.equal(
+      result,
+      '\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page'
+        + '<ul><li><strong>Anna Kurz</strong> (2026-03-03): Reply</li></ul></li></ul>',
+    );
+  });
+
+  it('uses the nearest comment ancestor as parent for deep replies', () => {
+    const deep = comment('3', { body: '<p>Deep</p>' });
+    deep.ancestors = [{ id: '1', type: 'comment' }, { id: '2', type: 'comment' }];
+    const result = addCommentsToHtml('', [comment('1'), comment('2', { body: '<p>Mid</p>', parentId: '1' }), deep]);
+    assert.ok(result.includes('Mid<ul><li><strong>Bob Meyer</strong> (2026-03-02): Deep</li></ul>'));
+  });
+
+  it('treats a reply whose parent is missing as a top-level comment', () => {
+    const result = addCommentsToHtml('', [comment('2', { parentId: '99' })]);
+    assert.equal(result, '\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page</li></ul>');
+  });
+
+  it('keeps multi-paragraph bodies as block content', () => {
+    const result = addCommentsToHtml('', [comment('1', { body: '<p>One</p><p>Two</p>' })]);
+    assert.ok(result.includes('<li><strong>Bob Meyer</strong> (2026-03-02):<p>One</p><p>Two</p></li>'));
+  });
+
+  it('escapes HTML in author names', () => {
+    const result = addCommentsToHtml('', [comment('1', { author: '<b>Eve</b> & Co' })]);
+    assert.ok(result.includes('<strong>&lt;b&gt;Eve&lt;/b&gt; &amp; Co</strong>'));
+  });
+
+  it('falls back to Unknown when author is missing', () => {
+    const c = comment('1');
+    delete c.history.createdBy;
+    assert.ok(addCommentsToHtml('', [c]).includes('<strong>Unknown</strong>'));
   });
 });

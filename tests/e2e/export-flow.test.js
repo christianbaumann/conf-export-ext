@@ -23,7 +23,7 @@ const SIMPLE_CONTENT = {
   '101': '<h2>Child Page</h2><p>This is a child page.</p>',
 };
 
-function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachments = {} } = {}) {
+function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachments = {}, pageComments = {} } = {}) {
   return async (route) => {
     const url = new URL(route.request().url());
 
@@ -34,6 +34,9 @@ function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachment
       const pageId = url.pathname.match(/\/rest\/api\/content\/(\d+)\/child\/attachment/)[1];
       const results = pageAttachments[pageId] ?? [];
       await route.fulfill({ json: { results } });
+    } else if (/^\/rest\/api\/content\/(\d+)\/child\/comment/.test(url.pathname)) {
+      const pageId = url.pathname.match(/\/rest\/api\/content\/(\d+)\/child\/comment/)[1];
+      await route.fulfill({ json: { results: pageComments[pageId] ?? [], _links: {} } });
     } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname)) {
       const pageId = url.pathname.split('/').pop();
       await route.fulfill({
@@ -669,5 +672,37 @@ test.describe('Draw.io diagram export', () => {
     const md = await zip.file('Mixed.md').async('string');
     expect(md).toContain('./images/flow.drawio.png');
     expect(md).toContain('./images/photo.png');
+  });
+});
+
+test.describe('Comment export', () => {
+  function comment(id, author, date, body, parentId) {
+    return {
+      id,
+      type: 'comment',
+      body: { view: { value: body } },
+      history: { createdBy: { displayName: author }, createdDate: date },
+      ancestors: parentId ? [{ id: parentId, type: 'comment' }] : [],
+      extensions: { location: 'footer' },
+    };
+  }
+
+  test('page comments with replies appear in a Comments section', async ({ context, extensionId }) => {
+    const pages = [{ id: '500', title: 'Discussed', ancestors: [] }];
+    const content = { '500': '<p>Page body.</p>' };
+    const pageComments = {
+      '500': [
+        comment('1', 'Bob Meyer', '2026-03-02T10:00:00.000+01:00', '<p>Nice page</p>'),
+        comment('2', 'Anna Kurz', '2026-03-03T09:00:00.000+01:00', '<p>Agreed</p>', '1'),
+      ],
+    };
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, content, { pageComments }));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+    const md = await zip.file('Discussed.md').async('string');
+
+    expect(md).toContain('Page body.');
+    expect(md).toContain('## Comments');
+    expect(md).toMatch(/-\s+\*\*Bob Meyer\*\* \(2026-03-02\): Nice page\n\s+-\s+\*\*Anna Kurz\*\* \(2026-03-03\): Agreed/);
   });
 });

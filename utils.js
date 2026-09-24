@@ -1,4 +1,4 @@
-/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders */
+/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders, addCommentsToHtml */
 
 const UNSAFE_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
@@ -180,4 +180,54 @@ function rewriteInternalLinks(html, sourceZipPath, pageIndex) {
     const rel = computeRelativePath(sourceZipPath, target.zipPath);
     return match.replace(href, rel);
   });
+}
+
+const UNKNOWN_AUTHOR = 'Unknown';
+const ISO_DATE_LENGTH = 10;
+const SINGLE_PARAGRAPH_RE = /^\s*<p>((?:(?!<\/?p[\s>])[\s\S])*)<\/p>\s*$/;
+
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildCommentTree(comments) {
+  const byId = new Map(comments.map(c => [c.id, { comment: c, replies: [] }]));
+  const roots = [];
+  for (const node of byId.values()) {
+    const parent = (node.comment.ancestors ?? [])
+      .filter(a => a.type === 'comment' && byId.has(a.id))
+      .at(-1);
+    if (parent) byId.get(parent.id).replies.push(node);
+    else roots.push(node);
+  }
+  return roots;
+}
+
+function commentHeader(comment) {
+  const author = escapeHtml(comment.history?.createdBy?.displayName ?? UNKNOWN_AUTHOR);
+  const date = (comment.history?.createdDate ?? '').slice(0, ISO_DATE_LENGTH);
+  return `<strong>${author}</strong> (${date}):`;
+}
+
+function commentBody(comment) {
+  const body = comment.body?.view?.value ?? '';
+  const single = body.match(SINGLE_PARAGRAPH_RE);
+  return single ? ` ${single[1]}` : body;
+}
+
+function commentListHtml(nodes) {
+  if (nodes.length === 0) return '';
+  const items = nodes.map(({ comment, replies }) =>
+    `<li>${commentHeader(comment)}${commentBody(comment)}${commentListHtml(replies)}</li>`);
+  return `<ul>${items.join('')}</ul>`;
+}
+
+/**
+ * Append a "Comments" section with threaded page comments to the page HTML.
+ * @param {string} html - Page body.view HTML
+ * @param {Object[]} comments - Comments from /rest/api/content/{id}/child/comment (depth=all)
+ */
+function addCommentsToHtml(html, comments) {
+  if (comments.length === 0) return html;
+  return `${html}\n<h2>Comments</h2>${commentListHtml(buildCommentTree(comments))}`;
 }

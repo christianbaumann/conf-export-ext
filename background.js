@@ -1,4 +1,4 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml */
 
 importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js');
 
@@ -124,6 +124,27 @@ async function fetchPageAttachments(baseUrl, pageId) {
   const data = await res.json();
   dbg(`fetchPageAttachments id=${pageId}`, `count=${(data.results ?? []).length}`, elapsed(t0));
   return data.results ?? [];
+}
+
+const COMMENT_LIMIT = 100;
+
+async function fetchPageComments(baseUrl, pageId) {
+  const comments = [];
+  let start = 0;
+  const t0 = performance.now();
+  while (true) {
+    const url = `${baseUrl}/rest/api/content/${pageId}/child/comment` +
+      `?location=footer&depth=all&expand=body.view,history,ancestors&limit=${COMMENT_LIMIT}&start=${start}`;
+    const res = await fetch(url, { credentials: 'include' });
+    if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+    const data = await res.json();
+    const results = data.results ?? [];
+    comments.push(...results);
+    if (!data._links?.next || results.length === 0) break;
+    start += results.length;
+  }
+  dbg(`fetchPageComments id=${pageId}`, `count=${comments.length}`, elapsed(t0));
+  return comments;
 }
 
 async function downloadDrawioDiagrams(attachments, html, baseUrl, zipFolderPath, zip) {
@@ -277,11 +298,12 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      const [rawHtml, attachments] = await Promise.all([
+      const [rawHtml, attachments, comments] = await Promise.all([
         fetchPageContent(baseUrl, page.id),
         fetchPageAttachments(baseUrl, page.id),
+        fetchPageComments(baseUrl, page.id),
       ]);
-      let html = rawHtml;
+      let html = addCommentsToHtml(rawHtml, comments);
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
