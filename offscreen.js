@@ -1,3 +1,5 @@
+const FOOTNOTE_INDENT = '    ';
+
 const turndown = (() => {
   const td = new TurndownService({
     headingStyle: 'atx',
@@ -19,6 +21,16 @@ const turndown = (() => {
       const prefix = index === 0 ? '| ' : ' ';
       return prefix + sanitized + ' |';
     },
+  });
+  td.addRule('footnoteReference', {
+    filter: (node) => node.nodeName === 'SPAN' && node.hasAttribute('data-footnote'),
+    replacement: (content, node) =>
+      content + node.getAttribute('data-footnote').split(' ').map(id => `[^${id}]`).join(''),
+  });
+  td.addRule('footnoteDefinition', {
+    filter: (node) => node.nodeName === 'DIV' && node.getAttribute('class') === 'cee-footnote',
+    replacement: (content, node) =>
+      `\n\n[^${node.getAttribute('data-id')}]: ${content.trim().replace(/\n(?=[^\n])/g, '\n' + FOOTNOTE_INDENT)}\n\n`,
   });
   return td;
 })();

@@ -1,4 +1,4 @@
-/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders */
+/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders, addCommentsToHtml */
 
 const UNSAFE_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
@@ -180,4 +180,136 @@ function rewriteInternalLinks(html, sourceZipPath, pageIndex) {
     const rel = computeRelativePath(sourceZipPath, target.zipPath);
     return match.replace(href, rel);
   });
+}
+
+const UNKNOWN_AUTHOR = 'Unknown';
+const ISO_DATE_LENGTH = 10;
+const SINGLE_PARAGRAPH_RE = /^\s*<p>((?:(?!<\/?p[\s>])[\s\S])*)<\/p>\s*$/;
+const SPAN_OPEN_TAG_RE = /<span\b[^>]*>/gi;
+const INLINE_MARKER_CLASS_RE = /\bclass="[^"]*\binline-comment-marker\b[^"]*"/i;
+const DATA_REF_RE = /\bdata-ref="([^"]*)"/i;
+const FOOTNOTE_ID_PREFIX = 'c';
+const INLINE_LOCATIONS = new Set(['inline', 'resolved']);
+
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function ancestorDepth(byId, ancestor) {
+  return byId.get(ancestor.id).comment.ancestors?.length ?? 0;
+}
+
+function isInlineComment(comment) {
+  return INLINE_LOCATIONS.has(comment.extensions?.location);
+}
+
+function isResolved(comment) {
+  return comment.extensions?.resolution?.status === 'resolved';
+}
+
+function buildCommentTree(comments) {
+  const byId = new Map(comments.map(c => [c.id, { comment: c, replies: [] }]));
+  const roots = [];
+  for (const node of byId.values()) {
+    // Direct parent = deepest known ancestor; the API's ancestor order is not reliable for comments.
+    const parent = (node.comment.ancestors ?? [])
+      .filter(a => a.type === 'comment' && byId.has(a.id))
+      .reduce((deepest, a) => (!deepest || ancestorDepth(byId, a) > ancestorDepth(byId, deepest) ? a : deepest), null);
+    if (parent) byId.get(parent.id).replies.push(node);
+    else roots.push(node);
+  }
+  return roots;
+}
+
+function commentHeader(comment, extraMeta = []) {
+  const author = escapeHtml(comment.history?.createdBy?.displayName ?? UNKNOWN_AUTHOR);
+  const date = (comment.history?.createdDate ?? '').slice(0, ISO_DATE_LENGTH);
+  const meta = [date, ...(isResolved(comment) ? ['resolved'] : []), ...extraMeta].filter(Boolean);
+  return meta.length > 0 ? `<strong>${author}</strong> (${meta.join(', ')})` : `<strong>${author}</strong>`;
+}
+
+function commentBody(comment) {
+  const body = comment.body?.view?.value ?? '';
+  const single = body.match(SINGLE_PARAGRAPH_RE);
+  return single ? ` ${single[1]}` : body;
+}
+
+function commentThreadHtml({ comment, replies }) {
+  return `${commentHeader(comment)}:${commentBody(comment)}${commentListHtml(replies)}`;
+}
+
+function orphanThreadHtml({ comment, replies }) {
+  const selection = escapeHtml(comment.extensions?.inlineProperties?.originalSelection ?? '');
+  const header = commentHeader(comment, isResolved(comment) ? ['inline'] : ['inline', 'anchor removed']);
+  return `${header} on &quot;${selection}&quot;:${commentBody(comment)}${commentListHtml(replies)}`;
+}
+
+function listHtml(items) {
+  return items.length === 0 ? '' : `<ul>${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
+}
+
+function commentListHtml(nodes) {
+  return listHtml(nodes.map(commentThreadHtml));
+}
+
+function findInlineMarkers(html) {
+  const markers = [];
+  for (const m of html.matchAll(SPAN_OPEN_TAG_RE)) {
+    const ref = INLINE_MARKER_CLASS_RE.test(m[0]) && m[0].match(DATA_REF_RE)?.[1];
+    if (ref) markers.push({ ref, index: m.index, tag: m[0] });
+  }
+  return markers;
+}
+
+function annotateMarkers(html, markers, footnoteIdsByRef) {
+  const lastByRef = new Map(markers.map(m => [m.ref, m]));
+  let result = html;
+  for (const marker of [...lastByRef.values()].sort((a, b) => b.index - a.index)) {
+    const ids = footnoteIdsByRef.get(marker.ref);
+    if (!ids) continue;
+    const tag = marker.tag.replace(/>$/, ` data-footnote="${ids.join(' ')}">`);
+    result = result.slice(0, marker.index) + tag + result.slice(marker.index + marker.tag.length);
+  }
+  return result;
+}
+
+/**
+ * Add comments to the page HTML: inline comments become footnotes anchored at their
+ * marker span, page comments and orphaned inline comments go into a "Comments" section.
+ * @param {string} html - Page body.view HTML
+ * @param {Object[]} comments - Comments from /rest/api/content/{id}/child/comment (depth=all)
+ */
+function addCommentsToHtml(html, comments) {
+  if (comments.length === 0) return html;
+  const markers = findInlineMarkers(html);
+  const markerOrder = [...new Set(markers.map(m => m.ref))];
+  const inlineByRef = new Map();
+  const sectionItems = [];
+
+  for (const node of buildCommentTree(comments)) {
+    const inline = isInlineComment(node.comment);
+    const ref = inline ? node.comment.extensions.inlineProperties?.markerRef : null;
+    if (ref && markerOrder.includes(ref)) {
+      if (!inlineByRef.has(ref)) inlineByRef.set(ref, []);
+      inlineByRef.get(ref).push(node);
+    } else if (inline) {
+      sectionItems.push(orphanThreadHtml(node));
+    } else {
+      sectionItems.push(commentThreadHtml(node));
+    }
+  }
+
+  const footnoteIdsByRef = new Map();
+  const footnotes = [];
+  for (const ref of markerOrder.filter(r => inlineByRef.has(r))) {
+    const ids = inlineByRef.get(ref).map(node => {
+      const id = `${FOOTNOTE_ID_PREFIX}${footnotes.length + 1}`;
+      footnotes.push(`<div class="cee-footnote" data-id="${id}">${commentThreadHtml(node)}</div>`);
+      return id;
+    });
+    footnoteIdsByRef.set(ref, ids);
+  }
+
+  const section = sectionItems.length > 0 ? `<h2>Comments</h2>${listHtml(sectionItems)}` : '';
+  return `${annotateMarkers(html, markers, footnoteIdsByRef)}\n${section}${footnotes.join('')}`;
 }

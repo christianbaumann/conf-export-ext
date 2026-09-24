@@ -1,4 +1,4 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml */
 
 importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js');
 
@@ -124,6 +124,39 @@ async function fetchPageAttachments(baseUrl, pageId) {
   const data = await res.json();
   dbg(`fetchPageAttachments id=${pageId}`, `count=${(data.results ?? []).length}`, elapsed(t0));
   return data.results ?? [];
+}
+
+const COMMENT_LIMIT = 100;
+const COMMENT_EXPAND = 'body.view,history,ancestors,extensions.inlineProperties,extensions.resolution';
+
+async function fetchPageComments(baseUrl, pageId) {
+  const comments = [];
+  let start = 0;
+  const t0 = performance.now();
+  while (true) {
+    const url = `${baseUrl}/rest/api/content/${pageId}/child/comment` +
+      '?location=footer&location=inline&location=resolved&depth=all' +
+      `&expand=${COMMENT_EXPAND}&limit=${COMMENT_LIMIT}&start=${start}`;
+    const res = await fetch(url, { credentials: 'include' });
+    if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+    if (!res.ok) {
+      dbgWarn(`fetchPageComments id=${pageId} FAILED`, `status=${res.status}`);
+      break;
+    }
+    let data;
+    try {
+      data = await res.json();
+    } catch (err) {
+      dbgWarn(`fetchPageComments id=${pageId} invalid JSON`, err.message);
+      break;
+    }
+    const results = data.results ?? [];
+    comments.push(...results);
+    if (!data._links?.next || results.length === 0) break;
+    start += results.length;
+  }
+  dbg(`fetchPageComments id=${pageId}`, `count=${comments.length}`, elapsed(t0));
+  return comments;
 }
 
 async function downloadDrawioDiagrams(attachments, html, baseUrl, zipFolderPath, zip) {
@@ -277,17 +310,18 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      const [rawHtml, attachments] = await Promise.all([
+      const [rawHtml, attachments, comments] = await Promise.all([
         fetchPageContent(baseUrl, page.id),
         fetchPageAttachments(baseUrl, page.id),
+        fetchPageComments(baseUrl, page.id),
       ]);
-      let html = rawHtml;
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
+      let html = await downloadDrawioDiagrams(attachments, rawHtml, baseUrl, zipFolder, zip);
+      html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
-      html = await downloadDrawioDiagrams(attachments, html, baseUrl, zipFolder, zip);
       html = await downloadAttachments(html, baseUrl, zipFolder, zip);
 
       const markdown = await htmlToMarkdown(html);

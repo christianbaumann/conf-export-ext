@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 const __dir = dirname(fileURLToPath(import.meta.url));
 const utilsSrc = readFileSync(join(__dir, '../../utils.js'), 'utf8');
 const ctx = {};
-runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\nthis.replaceDrawioPlaceholders = replaceDrawioPlaceholders;\n', ctx);
+runInNewContext(utilsSrc + '\nthis.CONFLUENCE_EMOTICON_MAP = CONFLUENCE_EMOTICON_MAP;\nthis.replaceEmojis = replaceEmojis;\nthis.replaceDrawioPlaceholders = replaceDrawioPlaceholders;\nthis.addCommentsToHtml = addCommentsToHtml;\n', ctx);
 const {
   pageToFilename,
   pageToFolderName,
@@ -21,6 +21,7 @@ const {
   sanitizeZipPathSegment,
   sanitizeZipFilename,
   replaceDrawioPlaceholders,
+  addCommentsToHtml,
 } = ctx;
 
 describe('pageToFilename', () => {
@@ -422,5 +423,177 @@ describe('replaceDrawioPlaceholders', () => {
       result,
       '<img src="./images/a.drawio.png" alt="a"><p>gap</p><img src="./images/b.drawio.png" alt="b">\n<p><img src="./images/c.drawio.png" alt="c"></p>',
     );
+  });
+});
+
+describe('addCommentsToHtml', () => {
+  function comment(id, { author = 'Bob Meyer', date = '2026-03-02T10:00:00.000+01:00', body = '<p>Nice page</p>', parentId } = {}) {
+    return {
+      id,
+      type: 'comment',
+      body: { view: { value: body } },
+      history: { createdBy: { displayName: author }, createdDate: date },
+      ancestors: parentId ? [{ id: parentId, type: 'comment' }] : [],
+      extensions: { location: 'footer' },
+    };
+  }
+
+  it('returns html unchanged when there are no comments', () => {
+    assert.equal(addCommentsToHtml('<p>Body</p>', []), '<p>Body</p>');
+  });
+
+  it('appends a comments section with author, date and single-paragraph body inline', () => {
+    const result = addCommentsToHtml('<p>Body</p>', [comment('1')]);
+    assert.equal(
+      result,
+      '<p>Body</p>\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page</li></ul>',
+    );
+  });
+
+  it('nests replies under their parent comment', () => {
+    const result = addCommentsToHtml('', [
+      comment('1'),
+      comment('2', { author: 'Anna Kurz', date: '2026-03-03T09:00:00.000Z', body: '<p>Reply</p>', parentId: '1' }),
+    ]);
+    assert.equal(
+      result,
+      '\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page'
+        + '<ul><li><strong>Anna Kurz</strong> (2026-03-03): Reply</li></ul></li></ul>',
+    );
+  });
+
+  it('uses the nearest comment ancestor as parent for deep replies', () => {
+    const deep = comment('3', { body: '<p>Deep</p>' });
+    deep.ancestors = [{ id: '1', type: 'comment' }, { id: '2', type: 'comment' }];
+    const result = addCommentsToHtml('', [comment('1'), comment('2', { body: '<p>Mid</p>', parentId: '1' }), deep]);
+    assert.ok(result.includes('Mid<ul><li><strong>Bob Meyer</strong> (2026-03-02): Deep</li></ul>'));
+  });
+
+  it('nests reply-to-reply under its direct parent regardless of ancestor order', () => {
+    const c2 = comment('2', { body: '<p>Mid</p>' });
+    c2.ancestors = [{ id: '1', type: 'comment' }];
+    const c3 = comment('3', { body: '<p>Deep</p>' });
+    c3.ancestors = [{ id: '2', type: 'comment' }, { id: '1', type: 'comment' }];
+    const result = addCommentsToHtml('', [comment('1'), c2, c3]);
+    assert.ok(result.includes('Mid<ul><li><strong>Bob Meyer</strong> (2026-03-02): Deep</li></ul>'));
+  });
+
+  it('omits parentheses when a comment has neither date nor flags', () => {
+    const c = comment('1');
+    delete c.history.createdDate;
+    assert.ok(addCommentsToHtml('', [c]).includes('<li><strong>Bob Meyer</strong>: Nice page</li>'));
+  });
+
+  it('treats a reply whose parent is missing as a top-level comment', () => {
+    const result = addCommentsToHtml('', [comment('2', { parentId: '99' })]);
+    assert.equal(result, '\n<h2>Comments</h2><ul><li><strong>Bob Meyer</strong> (2026-03-02): Nice page</li></ul>');
+  });
+
+  it('keeps multi-paragraph bodies as block content', () => {
+    const result = addCommentsToHtml('', [comment('1', { body: '<p>One</p><p>Two</p>' })]);
+    assert.ok(result.includes('<li><strong>Bob Meyer</strong> (2026-03-02):<p>One</p><p>Two</p></li>'));
+  });
+
+  it('escapes HTML in author names', () => {
+    const result = addCommentsToHtml('', [comment('1', { author: '<b>Eve</b> & Co' })]);
+    assert.ok(result.includes('<strong>&lt;b&gt;Eve&lt;/b&gt; &amp; Co</strong>'));
+  });
+
+  it('falls back to Unknown when author is missing', () => {
+    const c = comment('1');
+    delete c.history.createdBy;
+    assert.ok(addCommentsToHtml('', [c]).includes('<strong>Unknown</strong>'));
+  });
+});
+
+describe('addCommentsToHtml — inline comments', () => {
+  function inline(id, ref, { author = 'Anna Kurz', body = '<p>Remark</p>', selection = 'marked', resolved = false, parentId } = {}) {
+    return {
+      id,
+      type: 'comment',
+      body: { view: { value: body } },
+      history: { createdBy: { displayName: author }, createdDate: '2026-03-01T10:00:00.000Z' },
+      ancestors: parentId ? [{ id: parentId, type: 'comment' }] : [],
+      extensions: {
+        location: 'inline',
+        inlineProperties: { markerRef: ref, originalSelection: selection },
+        resolution: { status: resolved ? 'resolved' : 'open' },
+      },
+    };
+  }
+  const marker = (ref, text = 'marked') => `<span class="inline-comment-marker" data-ref="${ref}">${text}</span>`;
+
+  it('annotates the marker and appends a footnote definition without a Comments section', () => {
+    const result = addCommentsToHtml(`<p>A ${marker('r1')} b</p>`, [inline('1', 'r1')]);
+    assert.equal(
+      result,
+      '<p>A <span class="inline-comment-marker" data-ref="r1" data-footnote="c1">marked</span> b</p>'
+        + '\n<div class="cee-footnote" data-id="c1"><strong>Anna Kurz</strong> (2026-03-01): Remark</div>',
+    );
+  });
+
+  it('numbers footnotes in document order, not API order', () => {
+    const result = addCommentsToHtml(`${marker('first')}${marker('second')}`, [inline('1', 'second'), inline('2', 'first')]);
+    assert.ok(result.includes('data-ref="first" data-footnote="c1"'));
+    assert.ok(result.includes('data-ref="second" data-footnote="c2"'));
+    assert.ok(result.indexOf('data-id="c1"') < result.indexOf('data-id="c2"'));
+  });
+
+  it('annotates only the last span when a selection spans several markers', () => {
+    const result = addCommentsToHtml(`${marker('r1', 'a')}<strong>${marker('r1', 'b')}</strong>`, [inline('1', 'r1')]);
+    assert.ok(result.startsWith('<span class="inline-comment-marker" data-ref="r1">a</span>'));
+    assert.ok(result.includes('<strong><span class="inline-comment-marker" data-ref="r1" data-footnote="c1">b</span></strong>'));
+  });
+
+  it('puts replies to an inline comment into its footnote', () => {
+    const result = addCommentsToHtml(marker('r1'), [
+      inline('1', 'r1'),
+      inline('2', 'r1', { author: 'Bob Meyer', body: '<p>Reply</p>', parentId: '1' }),
+    ]);
+    assert.ok(result.endsWith('<div class="cee-footnote" data-id="c1"><strong>Anna Kurz</strong> (2026-03-01): Remark'
+      + '<ul><li><strong>Bob Meyer</strong> (2026-03-01): Reply</li></ul></div>'));
+  });
+
+  it('marks resolved comments', () => {
+    const result = addCommentsToHtml(marker('r1'), [inline('1', 'r1', { resolved: true })]);
+    assert.ok(result.includes('<strong>Anna Kurz</strong> (2026-03-01, resolved): Remark'));
+  });
+
+  it('lists inline comments without marker in the Comments section with their selection', () => {
+    const result = addCommentsToHtml('<p>Body</p>', [inline('1', 'gone', { selection: 'old <text>' })]);
+    assert.equal(
+      result,
+      '<p>Body</p>\n<h2>Comments</h2><ul><li><strong>Anna Kurz</strong> (2026-03-01, inline, anchor removed)'
+        + ' on &quot;old &lt;text&gt;&quot;: Remark</li></ul>',
+    );
+  });
+
+  it('does not claim a removed anchor for resolved inline comments without marker', () => {
+    const result = addCommentsToHtml('', [inline('1', 'gone', { resolved: true })]);
+    assert.ok(result.includes('<strong>Anna Kurz</strong> (2026-03-01, resolved, inline) on &quot;marked&quot;: Remark'));
+  });
+
+  it('handles location "resolved" like an inline comment', () => {
+    const c = inline('1', 'r1', { resolved: true });
+    c.extensions.location = 'resolved';
+    const result = addCommentsToHtml(marker('r1'), [c]);
+    assert.ok(result.includes('data-footnote="c1"'));
+  });
+
+  it('leaves markers without matching comment unchanged', () => {
+    const html = `<p>${marker('r9')}</p>`;
+    assert.equal(addCommentsToHtml(html, []), html);
+  });
+
+  it('references every inline thread anchored to the same marker', () => {
+    const result = addCommentsToHtml(marker('r1'), [inline('1', 'r1'), inline('2', 'r1')]);
+    assert.ok(result.includes('data-footnote="c1 c2"'));
+    assert.ok(result.includes('data-id="c1"') && result.includes('data-id="c2"'));
+  });
+
+  it('places the Comments section before footnote definitions', () => {
+    const footer = { ...inline('1', null), extensions: { location: 'footer' } };
+    const result = addCommentsToHtml(marker('r1'), [footer, inline('2', 'r1')]);
+    assert.ok(result.indexOf('<h2>Comments</h2>') < result.indexOf('class="cee-footnote"'));
   });
 });

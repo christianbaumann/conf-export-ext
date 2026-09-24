@@ -422,3 +422,34 @@ describe('regression — existing functionality', () => {
     assert.equal(result.ready, true);
   });
 });
+
+describe('inline comment footnotes', () => {
+  let ctx;
+
+  beforeEach(() => {
+    ctx = buildDomContext();
+  });
+
+  it('appends a footnote reference after the marked text', async () => {
+    const md = await convertHtml(ctx, '<p>Some <span class="inline-comment-marker" data-ref="r1" data-footnote="c1">marked text</span> here.</p>');
+    assert.equal(md, 'Some marked text[^c1] here.');
+  });
+
+  it('appends one reference per footnote id', async () => {
+    const md = await convertHtml(ctx, '<p><span data-footnote="c1 c2">text</span></p>');
+    assert.equal(md, 'text[^c1][^c2]');
+  });
+
+  it('renders a footnote definition with replies indented', async () => {
+    const md = await convertHtml(ctx, '<p>Body</p><div class="cee-footnote" data-id="c1">'
+      + '<strong>Anna Kurz</strong> (2026-03-01): Inline remark'
+      + '<ul><li><strong>Bob Meyer</strong> (2026-03-01): Reply</li></ul></div>');
+    assert.equal(md, 'Body\n\n[^c1]: **Anna Kurz** (2026-03-01): Inline remark\n\n    -   **Bob Meyer** (2026-03-01): Reply');
+  });
+
+  it('indents continuation paragraphs of a footnote definition', async () => {
+    const md = await convertHtml(ctx, '<div class="cee-footnote" data-id="c2">'
+      + '<strong>Anna Kurz</strong> (2026-03-01):<p>One</p><p>Two</p></div>');
+    assert.equal(md, '[^c2]: **Anna Kurz** (2026-03-01):\n\n    One\n\n    Two');
+  });
+});
