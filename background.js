@@ -264,14 +264,15 @@ async function downloadAttachments(html, baseUrl, zipFolderPath, zip) {
   while ((m = srcRe.exec(html)) !== null) {
     const attr = m[1];
     const fullUrl = m[2];
+    if (urlsToDownload.has(fullUrl)) continue;
     const match = fullUrl.match(ATTACHMENT_SRC_RE);
     if (!match) continue;
-    const filename = sanitizeZipFilename(decodeURIComponent(match[2]));
     const subdir = attr.toLowerCase() === 'src' ? 'images' : 'attachments';
     const localPath = reserveUniqueZipPath(
-      zipFolderPath ? `${zipFolderPath}/${subdir}/${filename}` : `${subdir}/${filename}`,
+      `${zipFolderPath ? `${zipFolderPath}/` : ''}${subdir}/${sanitizeZipFilename(decodeURIComponent(match[2]))}`,
       localPathsSeen,
     );
+    const filename = localPath.slice(localPath.lastIndexOf('/') + 1);
     urlsToDownload.set(fullUrl, { localPath, subdir, filename });
   }
 
