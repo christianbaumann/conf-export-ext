@@ -255,7 +255,19 @@ function reserveUniqueZipPath(localPath, pathsSeen) {
   return candidate;
 }
 
-async function downloadAttachments(html, baseUrl, zipFolderPath, zip) {
+const IMG_TAG_RE = /<img\b[^>]*>/gi;
+const IMG_SRC_ATTR_RE = /\ssrc="[^"]*"/i;
+const DATA_IMAGE_SRC_RE = /\sdata-image-src="([^"]+)"/i;
+
+function preferFullSizeImageSrc(html) {
+  return html.replace(IMG_TAG_RE, (tag) => {
+    const fullSize = tag.match(DATA_IMAGE_SRC_RE);
+    return fullSize ? tag.replace(IMG_SRC_ATTR_RE, () => ` src="${fullSize[1]}"`) : tag;
+  });
+}
+
+async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
+  const html = preferFullSizeImageSrc(rawHtml);
   const urlsToDownload = new Map();
   const localPathsSeen = new Set();
 
