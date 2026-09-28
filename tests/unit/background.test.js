@@ -850,13 +850,17 @@ describe('downloadAttachments', () => {
 
   async function runDownload(html) {
     const zip = makeMockZip();
+    const fetched = [];
     const ctx = buildMockContext({
-      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+      fetch: async (url) => {
+        fetched.push(url);
+        return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) };
+      },
     });
     runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
     const result = await ctx.downloadAttachments(html, BASE_URL, 'Home', zip);
     const links = [...result.matchAll(/ src="\.\/([^"]+)"/g)].map(m => `Home/${m[1]}`);
-    return { result, links, files: Object.keys(zip._files) };
+    return { result, links, fetched, files: Object.keys(zip._files) };
   }
 
   it('links an image with identical src and data-image-src to the file it writes', async () => {
@@ -882,5 +886,26 @@ describe('downloadAttachments', () => {
 
     assert.deepEqual(files, ['Home/images/shot.png', 'Home/images/shot-2.png']);
     assert.deepEqual(links, ['Home/images/shot.png', 'Home/images/shot-2.png']);
+  });
+
+  it('exports the full-size image instead of the thumbnail in src', async () => {
+    const { links, fetched, files } = await runDownload(
+      '<img src="/download/thumbnails/42/shot.png?version=1&api=v2"'
+      + ' data-image-src="/download/attachments/42/shot.png?version=1&api=v2">',
+    );
+
+    assert.deepEqual(files, ['Home/images/shot.png']);
+    assert.deepEqual(fetched, [`${BASE_URL}/download/attachments/42/shot.png`]);
+    assert.deepEqual(links, ['Home/images/shot.png']);
+  });
+
+  it('writes one file for a resized image whose src differs from data-image-src', async () => {
+    const { links, files } = await runDownload(
+      '<img src="/download/attachments/42/shot.png?version=1&width=400"'
+      + ' data-image-src="/download/attachments/42/shot.png?version=1">',
+    );
+
+    assert.deepEqual(files, ['Home/images/shot.png']);
+    assert.deepEqual(links, ['Home/images/shot.png']);
   });
 });
