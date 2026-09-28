@@ -19,6 +19,7 @@ this.triggerDownload = triggerDownload;
 this.fetchPageAttachments = fetchPageAttachments;
 this.fetchPageComments = fetchPageComments;
 this.downloadDrawioDiagrams = downloadDrawioDiagrams;
+this.downloadAttachments = downloadAttachments;
 this.LOG_BUFFER = LOG_BUFFER;
 this.LOG_STORAGE_KEY = LOG_STORAGE_KEY;
 `;
@@ -833,5 +834,53 @@ describe('downloadDrawioDiagrams', () => {
 
     assert.ok(zip._files['images/my-diagram.drawio'], 'source filename should be sanitized');
     assert.ok(zip._files['images/my-diagram.drawio.png'], 'PNG filename should be sanitized');
+  });
+});
+
+describe('downloadAttachments', () => {
+  const BASE_URL = 'https://wiki.example.com';
+
+  function makeMockZip() {
+    const files = {};
+    return {
+      file(path, data) { files[path] = data; },
+      _files: files,
+    };
+  }
+
+  async function runDownload(html) {
+    const zip = makeMockZip();
+    const ctx = buildMockContext({
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) }),
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const result = await ctx.downloadAttachments(html, BASE_URL, 'Home', zip);
+    const links = [...result.matchAll(/ src="\.\/([^"]+)"/g)].map(m => `Home/${m[1]}`);
+    return { result, links, files: Object.keys(zip._files) };
+  }
+
+  it('links an image with identical src and data-image-src to the file it writes', async () => {
+    const url = '/download/attachments/42/shot.png?version=1&api=v2';
+    const { links, files } = await runDownload(`<img src="${url}" data-image-src="${url}">`);
+
+    assert.deepEqual(files, ['Home/images/shot.png']);
+    assert.deepEqual(links, ['Home/images/shot.png']);
+  });
+
+  it('writes one file for an image embedded twice on the same page', async () => {
+    const url = '/download/attachments/42/shot.png?version=1';
+    const { links, files } = await runDownload(`<img src="${url}"><p>x</p><img src="${url}">`);
+
+    assert.deepEqual(files, ['Home/images/shot.png']);
+    assert.deepEqual(links, ['Home/images/shot.png', 'Home/images/shot.png']);
+  });
+
+  it('links two distinct attachments with the same filename to their own files', async () => {
+    const { links, files } = await runDownload(
+      '<img src="/download/attachments/1/shot.png"><img src="/download/attachments/2/shot.png">',
+    );
+
+    assert.deepEqual(files, ['Home/images/shot.png', 'Home/images/shot-2.png']);
+    assert.deepEqual(links, ['Home/images/shot.png', 'Home/images/shot-2.png']);
   });
 });
