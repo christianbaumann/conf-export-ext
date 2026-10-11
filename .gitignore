@@ -1,4 +1,5 @@
 docs/agents/
+.agents/
 node_modules/
 test-results/
 playwright-report/

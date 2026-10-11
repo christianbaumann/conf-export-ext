@@ -53,24 +53,53 @@ function safePostMessage(port, msg) {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'export') return;
-  port.onMessage.addListener(({ action, tabId, tabUrl }) => {
-    if (action === 'start') runExport(port, tabId, tabUrl);
+  port.onMessage.addListener(({ action, tabId, tabUrl, scope }) => {
+    if (action === 'detect') postContext(port, tabId, tabUrl);
+    if (action === 'start') runExport(port, tabId, tabUrl, scope);
   });
 });
+
+const NOT_CONFLUENCE_ERROR = 'Not a Confluence space page.';
+const NO_PAGE_ERROR = 'No page open.';
+const PAGE_REQUEST_FAILED = 'Page request failed';
+const SCOPE_PAGE = 'page';
+const SCOPE_SPACE = 'space';
 
 async function detectConfluenceContext(tabId, tabUrl) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
-    func: () => ({
-      contextPath: globalThis.AJS?.contextPath?.() ?? '',
-      spaceKey: globalThis.AJS?.Meta?.get?.('space-key') ?? null,
-    }),
+    func: () => {
+      const meta = (key) => globalThis.AJS?.Meta?.get?.(key) ?? null;
+      return {
+        contextPath: globalThis.AJS?.contextPath?.() ?? '',
+        spaceKey: meta('space-key'),
+        spaceName: meta('space-name'),
+        contentType: meta('content-type'),
+        pageId: meta('page-id'),
+        pageTitle: meta('page-title'),
+      };
+    },
   });
-  const { contextPath, spaceKey } = results[0].result;
-  if (!spaceKey) throw new Error('Not a Confluence space page.');
+  const { contextPath, spaceKey, spaceName, contentType, pageId, pageTitle } = results[0].result;
+  if (!spaceKey) throw new Error(NOT_CONFLUENCE_ERROR);
   const { origin } = new URL(tabUrl);
-  return { baseUrl: origin + contextPath, spaceKey };
+  const context = { baseUrl: origin + contextPath, spaceKey, spaceName: spaceName ?? spaceKey };
+  if (contentType === 'page' && pageId && pageTitle) Object.assign(context, { pageId, pageTitle });
+  return context;
+}
+
+// No dbg() here: detection runs on every popup open, and buffered log lines
+// would be mistaken for a crashed export by recoverPriorRunLog().
+async function postContext(port, tabId, tabUrl) {
+  try {
+    const context = await detectConfluenceContext(tabId, tabUrl);
+    safePostMessage(port, { type: 'context', context });
+  } catch (err) {
+    // executeScript also throws on chrome://, extension and other restricted tabs.
+    console.warn(LOG_PREFIX, 'detect failed', err.message);
+    safePostMessage(port, { type: 'context', error: NOT_CONFLUENCE_ERROR });
+  }
 }
 
 async function fetchSpaceName(baseUrl, spaceKey) {
@@ -101,6 +130,16 @@ async function fetchAllPages(baseUrl, spaceKey, onProgress) {
   }
   dbg('fetchAllPages done', `${pages.length} pages`, elapsed(t0));
   return pages;
+}
+
+async function fetchPage(baseUrl, pageId) {
+  const url = `${baseUrl}/rest/api/content/${pageId}?expand=ancestors`;
+  const t0 = performance.now();
+  const res = await fetch(url, { credentials: 'include' });
+  dbg(`fetchPage id=${pageId}`, `status=${res.status}`, elapsed(t0));
+  if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+  if (!res.ok) throw new Error(`${PAGE_REQUEST_FAILED} (HTTP ${res.status}).`);
+  return res.json();
 }
 
 async function fetchPageContent(baseUrl, pageId) {
@@ -475,7 +514,23 @@ async function downloadCurrentLog(safeName) {
   }
 }
 
-async function runExport(port, tabId, tabUrl) {
+function pluralize(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+async function fetchExportPages(port, baseUrl, spaceKey, pageId, scope) {
+  if (scope === SCOPE_PAGE) {
+    if (!pageId) throw new Error(NO_PAGE_ERROR);
+    safePostMessage(port, { type: 'progress', message: 'Fetching page…' });
+    return [await fetchPage(baseUrl, pageId)];
+  }
+  safePostMessage(port, { type: 'progress', message: 'Fetching page list…' });
+  return fetchAllPages(baseUrl, spaceKey, (count) => {
+    safePostMessage(port, { type: 'progress', message: `Found ${count} pages…` });
+  });
+}
+
+async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   LOG_BUFFER.length = 0;
   const exportT0 = performance.now();
   const keepaliveId = setInterval(() => { chrome.runtime.getPlatformInfo(); }, KEEPALIVE_INTERVAL_MS);
@@ -485,19 +540,19 @@ async function runExport(port, tabId, tabUrl) {
 
   await ensureOffscreenDocument();
   await recoverPriorRunLog();
-  dbg('=== EXPORT START ===', { tabId, tabUrl });
+  dbg('=== EXPORT START ===', { tabId, tabUrl, scope });
 
-  const { baseUrl, spaceKey } = await detectConfluenceContext(tabId, tabUrl);
-  dbg('detected space', { baseUrl, spaceKey });
+  const { baseUrl, spaceKey, pageId } = await detectConfluenceContext(tabId, tabUrl);
+  dbg('detected space', { baseUrl, spaceKey, pageId });
   const spaceName = await fetchSpaceName(baseUrl, spaceKey);
   dbg('space name:', spaceName);
-  safePostMessage(port, { type: 'progress', message: 'Fetching page list…' });
 
-  const pages = await fetchAllPages(baseUrl, spaceKey, (count) => {
-    safePostMessage(port, { type: 'progress', message: `Found ${count} pages…` });
-  });
+  const pages = await fetchExportPages(port, baseUrl, spaceKey, pageId, scope);
 
   safeName = sanitizeSpaceName(spaceName);
+  const zipBaseName = scope === SCOPE_PAGE
+    ? `${safeName}-${pageToFolderName(pages[0].title)}`
+    : safeName;
   const pageIndex = buildPageIndex(pages);
   dbg('offscreen document ready');
   const chunks = [];
@@ -520,7 +575,7 @@ async function runExport(port, tabId, tabUrl) {
 
     const filename = totalChunks > 1
       ? `${safeName}-${c + 1}.zip`
-      : `${safeName}.zip`;
+      : `${zipBaseName}.zip`;
     safePostMessage(port, { type: 'progress', message: `Building zip${chunkLabel}…` });
     await triggerDownload(zip, filename);
   }
@@ -532,7 +587,7 @@ async function runExport(port, tabId, tabUrl) {
   }
 
   dbg('=== EXPORT DONE ===', `${pages.length} pages`, `${totalChunks} zip(s)`, elapsed(exportT0));
-  safePostMessage(port, { type: 'done', message: `Done! ${pages.length} pages in ${totalChunks} zip${totalChunks > 1 ? 's' : ''}` });
+  safePostMessage(port, { type: 'done', message: `Done! ${pluralize(pages.length, 'page')} in ${pluralize(totalChunks, 'zip')}` });
   } catch (err) {
     dbgWarn('=== EXPORT FAILED ===', err.message, elapsed(exportT0));
     safePostMessage(port, { type: 'error', message: err.message });

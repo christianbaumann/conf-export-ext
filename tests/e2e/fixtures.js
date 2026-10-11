@@ -29,4 +29,20 @@ export const test = base.extend({
   },
 });
 
+// Brings `tab` to front, then opens popup.html in a separate, unfocused window.
+// Unlike a tab in the same window, this leaves `tab` active in the last focused
+// window — as the real action popup does. chrome.action.openPopup() works too, but Playwright
+// does not expose the popup page.
+export async function openPopup(context, extensionId, tab) {
+  await tab.bringToFront();
+  let [sw] = context.serviceWorkers();
+  if (!sw) sw = await context.waitForEvent('serviceworker');
+  const pagePromise = context.waitForEvent('page');
+  await sw.evaluate((url) => chrome.windows.create({ url, type: 'popup', focused: false }),
+    `chrome-extension://${extensionId}/popup.html`);
+  const popup = await pagePromise;
+  await popup.waitForLoadState();
+  return popup;
+}
+
 export { expect } from '@playwright/test';

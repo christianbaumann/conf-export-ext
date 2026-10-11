@@ -1,6 +1,6 @@
 # Conf Export Ext
 
-Chrome extension that exports an entire Confluence space to Markdown files, packaged as `.zip` downloads.
+Chrome extension that exports a Confluence page or an entire Confluence space to Markdown files, packaged as `.zip` downloads.
 
 ## Features
 
@@ -11,13 +11,16 @@ Chrome extension that exports an entire Confluence space to Markdown files, pack
 - Replaces Confluence emoticons and Twitter emojis with Unicode
 - Exports comments with their replies: page comments go into a `## Comments` section, inline comments become Markdown footnotes (`[^c1]`) at the highlighted text; resolved comments are marked
 - Automatically chunks large spaces into multiple zip files (50 pages each)
+- Exports the current page alone, with the same folder structure as a space export; links to other pages keep their original Confluence hrefs (not rewritten to local files)
 
 ## Usage
 
 1. Navigate to any page in the Confluence space you want to export.
-2. Click the extension icon.
-3. Click **Export Space**.
-4. Zip file(s) named `<SpaceName>.zip` (or `<SpaceName>-1.zip`, `-2.zip`, etc.) will download automatically.
+2. Click the extension icon. The popup shows the detected space and page; on tabs that are not a Confluence space page, export is disabled.
+3. Click **Export this page** (only on a page, including the space overview; disabled on blog posts) or **Export whole space**.
+4. The download starts automatically:
+   - Page: `<SpaceName>-<PageTitle>.zip`, containing `<Ancestor>/…/<PageTitle>.md` and the page's images and attachments.
+   - Space: `<SpaceName>.zip` (or `<SpaceName>-1.zip`, `-2.zip`, etc.).
 
 ## Installation
 

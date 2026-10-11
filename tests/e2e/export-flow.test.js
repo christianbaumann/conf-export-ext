@@ -1,17 +1,29 @@
-import { test, expect } from './fixtures.js';
+import { test, expect, openPopup } from './fixtures.js';
 import JSZip from 'jszip';
 
 const MOCK_BASE = 'http://confluence.mock';
 
-const MOCK_CONFLUENCE_HTML = `<!DOCTYPE html><html><head></head><body>
+function mockConfluenceHtml({ pageId = '100', pageTitle = 'Home' } = {}) {
+  return `<!DOCTYPE html><html><head></head><body>
 <script>
 window.AJS = {
   contextPath: () => '',
-  Meta: { get: (k) => k === 'space-key' ? 'TEST' : null },
+  Meta: {
+    get: (k) => ({
+      'space-key': 'TEST',
+      'space-name': 'Test Space',
+      'content-type': 'page',
+      'page-id': '${pageId}',
+      'page-title': '${pageTitle}',
+    })[k] ?? null,
+  },
 };
 </script>
 <h1>Mock Confluence Page</h1>
 </body></html>`;
+}
+
+const MOCK_CONFLUENCE_HTML = mockConfluenceHtml();
 
 const SIMPLE_PAGES = [
   { id: '100', title: 'Home', ancestors: [] },
@@ -23,7 +35,7 @@ const SIMPLE_CONTENT = {
   '101': '<h2>Child Page</h2><p>This is a child page.</p>',
 };
 
-function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachments = {}, pageComments = {} } = {}) {
+function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachments = {}, pageComments = {}, tabHtml = MOCK_CONFLUENCE_HTML } = {}) {
   return async (route) => {
     const url = new URL(route.request().url());
 
@@ -37,6 +49,9 @@ function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachment
     } else if (/^\/rest\/api\/content\/(\d+)\/child\/comment/.test(url.pathname)) {
       const pageId = url.pathname.match(/\/rest\/api\/content\/(\d+)\/child\/comment/)[1];
       await route.fulfill({ json: { results: pageComments[pageId] ?? [], _links: {} } });
+    } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname) && url.searchParams.get('expand') === 'ancestors') {
+      const pageId = url.pathname.split('/').pop();
+      await route.fulfill({ json: pages.find(p => p.id === pageId) });
     } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname)) {
       const pageId = url.pathname.split('/').pop();
       await route.fulfill({
@@ -51,7 +66,7 @@ function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachment
       const types = { png: 'image/png', jpg: 'image/jpeg', pdf: 'application/pdf', drawio: 'application/xml' };
       await route.fulfill({ contentType: types[ext] ?? 'application/octet-stream', body });
     } else {
-      await route.fulfill({ contentType: 'text/html', body: MOCK_CONFLUENCE_HTML });
+      await route.fulfill({ contentType: 'text/html', body: tabHtml });
     }
   };
 }
@@ -104,17 +119,15 @@ async function interceptDownloads(context) {
   return sw;
 }
 
-async function triggerExportAndCapture(context, extensionId) {
+async function triggerExportAndCapture(context, extensionId, { button = '#space-btn', path = '/spaces/TEST/pages/100/Home' } = {}) {
   const mockPage = await context.newPage();
-  await mockPage.goto(`${MOCK_BASE}/spaces/TEST/pages/100/Home`);
+  await mockPage.goto(`${MOCK_BASE}${path}`);
 
   const sw = await interceptDownloads(context);
 
-  const popup = await context.newPage();
-  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-  await mockPage.bringToFront();
+  const popup = await openPopup(context, extensionId, mockPage);
 
-  await popup.evaluate(() => document.getElementById('action-btn').click());
+  await popup.locator(button).click();
 
   await popup.waitForFunction(
     () => document.getElementById('status').textContent.startsWith('Done!'),
@@ -144,7 +157,7 @@ test.describe('Export flow — mock Confluence server', () => {
     const { popup } = await triggerExportAndCapture(context, extensionId);
 
     await expect(popup.locator('#status')).toHaveText(`Done! ${SIMPLE_PAGES.length} pages in 1 zip`);
-    await expect(popup.locator('#action-btn')).toBeEnabled({ timeout: 500 });
+    await expect(popup.locator('#space-btn')).toBeEnabled({ timeout: 500 });
     await expect(popup.locator('#progress-bar-wrap')).toBeHidden({ timeout: 500 });
   });
 });
@@ -275,9 +288,7 @@ test.describe('Zip content verification', () => {
 
     await interceptDownloads(context);
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
+    const popup = await openPopup(context, extensionId, mockPage);
 
     // Install observers BEFORE triggering export to catch transient progress bar
     await popup.evaluate(() => {
@@ -295,7 +306,7 @@ test.describe('Zip content verification', () => {
       new MutationObserver(check).observe(bar, { attributes: true, attributeFilter: ['style'] });
     });
 
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    await popup.locator('#space-btn').click();
 
     await popup.waitForFunction(
       () => document.getElementById('status').textContent.startsWith('Done!'),
@@ -333,6 +344,83 @@ test.describe('Zip content verification', () => {
   });
 });
 
+test.describe('Page export', () => {
+  const PAGES = [
+    { id: '100', title: 'Home', ancestors: [] },
+    { id: '101', title: 'Child Page', ancestors: [{ id: '100', title: 'Home' }] },
+    { id: '102', title: 'Sibling', ancestors: [{ id: '100', title: 'Home' }] },
+  ];
+  const CONTENT = {
+    '100': '<h1>Home</h1>',
+    '101': '<h2>Child</h2>'
+      + '<p>Up to <a href="/spaces/TEST/pages/100/Home">Home</a></p>'
+      + '<p>See <a href="/pages/viewpage.action?pageId=102">Sibling</a></p>'
+      + '<img src="/download/attachments/101/diagram.png" alt="Diagram">'
+      + '<p>Get <a href="/download/attachments/101/report.pdf">Report</a></p>',
+    '102': '<h2>Sibling</h2>',
+  };
+  const TAB_HTML = mockConfluenceHtml({ pageId: '101', pageTitle: 'Child Page' });
+  const CHILD_PAGE_PATH = '/spaces/TEST/pages/101/Child-Page';
+
+  async function exportChildPage(context, extensionId) {
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(PAGES, CONTENT, { tabHtml: TAB_HTML }));
+    return triggerExportAndCapture(context, extensionId, { button: '#page-btn', path: CHILD_PAGE_PATH });
+  }
+
+  test('exports only the current page into {Space}-{PageTitle}.zip with its ancestor folders', async ({ context, extensionId }) => {
+    const { zips, filename, popup } = await exportChildPage(context, extensionId);
+
+    expect(zips).toHaveLength(1);
+    expect(filename).toBe('Test-Space-Child-Page.zip');
+    const mdPaths = Object.keys(zips[0].zip.files).filter(p => p.endsWith('.md'));
+    expect(mdPaths).toEqual(['Home/Child-Page.md']);
+    await expect(popup.locator('#status')).toHaveText('Done! 1 page in 1 zip');
+  });
+
+  test('page attachments land in the page folder, as in a space export', async ({ context, extensionId }) => {
+    const { zip } = await exportChildPage(context, extensionId);
+
+    const files = Object.keys(zip.files).filter(p => !zip.files[p].dir).sort();
+    expect(files).toEqual(['Home/Child-Page.md', 'Home/attachments/report.pdf', 'Home/images/diagram.png']);
+    const md = await zip.file('Home/Child-Page.md').async('string');
+    expect(md).toContain('diagram.png');
+    expect(md).toContain('report.pdf');
+  });
+
+  test('links to other pages keep their original Confluence hrefs', async ({ context, extensionId }) => {
+    const { zip } = await exportChildPage(context, extensionId);
+
+    const md = await zip.file('Home/Child-Page.md').async('string');
+    expect(md).toContain('(/spaces/TEST/pages/100/Home)');
+    expect(md).toContain('(/pages/viewpage.action?pageId=102)');
+    expect(md).not.toContain('.md)');
+  });
+
+  test('both buttons are disabled while the export runs', async ({ context, extensionId }) => {
+    let release;
+    const held = new Promise(r => { release = r; });
+    const router = buildMockRouter(PAGES, CONTENT, { tabHtml: TAB_HTML });
+    await context.route(`${MOCK_BASE}/**`, async (route) => {
+      if (new URL(route.request().url()).searchParams.get('expand') === 'ancestors') await held;
+      return router(route);
+    });
+    const mockPage = await context.newPage();
+    await mockPage.goto(`${MOCK_BASE}${CHILD_PAGE_PATH}`);
+    await interceptDownloads(context);
+    const popup = await openPopup(context, extensionId, mockPage);
+
+    await popup.locator('#page-btn').click();
+    await expect(popup.locator('#status')).toHaveText('Fetching page…');
+    await expect(popup.locator('#page-btn')).toBeDisabled();
+    await expect(popup.locator('#space-btn')).toBeDisabled();
+    release();
+
+    await expect(popup.locator('#status')).toHaveText('Done! 1 page in 1 zip', { timeout: 10000 });
+    await expect(popup.locator('#page-btn')).toBeEnabled();
+    await expect(popup.locator('#space-btn')).toBeEnabled();
+  });
+});
+
 test.describe('Error handling', () => {
   test('shows session-expired error when content fetch returns 401', async ({ context, extensionId }) => {
     // Mock router that returns 401 on individual page content fetch
@@ -355,17 +443,15 @@ test.describe('Error handling', () => {
     const mockPage = await context.newPage();
     await mockPage.goto(`${MOCK_BASE}/spaces/TEST/pages/100/Home`);
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
+    const popup = await openPopup(context, extensionId, mockPage);
 
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    await popup.locator('#space-btn').click();
 
     await expect(popup.locator('#status')).toHaveText(
       'Session expired. Reload Confluence and retry.',
       { timeout: 5000 },
     );
-    await expect(popup.locator('#action-btn')).toBeEnabled({ timeout: 500 });
+    await expect(popup.locator('#space-btn')).toBeEnabled({ timeout: 500 });
     await expect(popup.locator('#progress-bar-wrap')).toBeHidden({ timeout: 500 });
   });
 });
@@ -518,10 +604,8 @@ test.describe('Chunked zip export', () => {
       self.addEventListener('unhandledrejection', (e) => { globalThis.__swErrors.push(e.reason?.message ?? String(e.reason)); });
     });
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    const popup = await openPopup(context, extensionId, mockPage);
+    await popup.locator('#space-btn').click();
 
     // Wait briefly for export to start, then close the popup (disconnects port)
     await popup.waitForFunction(
