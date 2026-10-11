@@ -34,7 +34,10 @@ Chrome extension that exports a Confluence page or an entire Confluence space to
 npm install          # install dev tooling (ESLint, Playwright)
 npm test             # lint + unit tests
 npm run test:e2e     # Playwright E2E tests
+npm run icons        # render icons/src/*.svg to icons/icon{16,32,48,128}.png
 ```
+
+The extension icon is drawn in `icons/src/`: `icon.svg` for 32, 48 and 128px, `icon-16.svg` as a simplified version for the 16px toolbar size. After editing them, run `npm run icons` and commit the PNGs.
 
 No build step required — plain `.js` files are loaded directly by the extension.
 
