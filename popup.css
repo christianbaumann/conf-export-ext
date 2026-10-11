@@ -53,7 +53,7 @@ h1 {
   transition: width 0.2s ease;
 }
 
-#space-btn {
+button {
   padding: 8px 16px;
   background: #1a73e8;
   color: #fff;
@@ -63,11 +63,24 @@ h1 {
   font-size: 14px;
 }
 
-#space-btn:hover {
+button:hover {
   background: #1558b0;
 }
 
-#space-btn:disabled {
+button.secondary {
+  background: #fff;
+  color: #1a73e8;
+  border: 1px solid #1a73e8;
+}
+
+button.secondary:hover {
+  background: #e8f0fe;
+}
+
+button:disabled,
+button.secondary:disabled {
   background: #aaa;
+  color: #fff;
+  border-color: #aaa;
   cursor: not-allowed;
 }

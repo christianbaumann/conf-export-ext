@@ -1,3 +1,4 @@
+const pageBtn = document.getElementById('page-btn');
 const spaceBtn = document.getElementById('space-btn');
 const status = document.getElementById('status');
 const contextBox = document.getElementById('context');
@@ -6,7 +7,16 @@ const pageLine = document.getElementById('page-line');
 const progressWrap = document.getElementById('progress-bar-wrap');
 const progressBar = document.getElementById('progress-bar');
 
+const SCOPE_PAGE = 'page';
+const SCOPE_SPACE = 'space';
+
 let tab;
+let hasPage = false;
+
+function setButtonsEnabled(enabled) {
+  pageBtn.disabled = !enabled || !hasPage;
+  spaceBtn.disabled = !enabled;
+}
 
 function renderContext({ context, error }) {
   if (error) {
@@ -17,7 +27,8 @@ function renderContext({ context, error }) {
   pageLine.textContent = context.pageId ? `Page: ${context.pageTitle}` : 'No page open';
   contextBox.hidden = false;
   status.textContent = 'Ready';
-  spaceBtn.disabled = false;
+  hasPage = Boolean(context.pageId);
+  setButtonsEnabled(true);
 }
 
 function onExportMessage({ type, current, total, message }) {
@@ -31,24 +42,27 @@ function onExportMessage({ type, current, total, message }) {
   } else if (type === 'done') {
     status.textContent = message ?? 'Done!';
     progressWrap.hidden = true;
-    spaceBtn.disabled = false;
+    setButtonsEnabled(true);
   } else if (type === 'error') {
     status.textContent = message ?? 'An error occurred.';
     progressWrap.hidden = true;
-    spaceBtn.disabled = false;
+    setButtonsEnabled(true);
   }
 }
 
-spaceBtn.addEventListener('click', () => {
-  spaceBtn.disabled = true;
+function startExport(scope) {
+  setButtonsEnabled(false);
   progressWrap.hidden = true;
   progressBar.style.width = '0%';
   // New port per export: an idle port from popup open may already be
   // disconnected because Chrome terminated the service worker.
   const port = chrome.runtime.connect({ name: 'export' });
   port.onMessage.addListener(onExportMessage);
-  port.postMessage({ action: 'start', tabId: tab?.id, tabUrl: tab?.url });
-});
+  port.postMessage({ action: 'start', tabId: tab?.id, tabUrl: tab?.url, scope });
+}
+
+pageBtn.addEventListener('click', () => startExport(SCOPE_PAGE));
+spaceBtn.addEventListener('click', () => startExport(SCOPE_SPACE));
 
 async function init() {
   // The popup knows the active tab; the service worker's chrome.tabs.query may

@@ -24,6 +24,8 @@ test.describe('Popup — context detection', () => {
     await expect(popup.locator('#space-line')).toHaveText('Space: Engineering');
     await expect(popup.locator('#page-line')).toHaveText('Page: Onboarding');
     await expect(popup.locator('#status')).toHaveText('Ready');
+    await expect(popup.locator('#page-btn')).toHaveText('Export this page');
+    await expect(popup.locator('#page-btn')).toBeEnabled();
     await expect(popup.locator('#space-btn')).toHaveText('Export whole space');
     await expect(popup.locator('#space-btn')).toBeEnabled();
     await expect(popup.locator('#progress-bar-wrap')).toBeHidden();
@@ -37,6 +39,7 @@ test.describe('Popup — context detection', () => {
 
     await expect(popup.locator('#space-line')).toHaveText('Space: Engineering');
     await expect(popup.locator('#page-line')).toHaveText('No page open');
+    await expect(popup.locator('#page-btn')).toBeDisabled();
     await expect(popup.locator('#space-btn')).toBeEnabled();
   });
 
@@ -46,6 +49,7 @@ test.describe('Popup — context detection', () => {
 
     await expect(popup.locator('#status')).toHaveText('Not a Confluence space page.');
     await expect(popup.locator('#context')).toBeHidden();
+    await expect(popup.locator('#page-btn')).toBeDisabled();
     await expect(popup.locator('#space-btn')).toBeDisabled();
   });
 });

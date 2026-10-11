@@ -377,6 +377,105 @@ describe('detect port action', () => {
   });
 });
 
+describe('page-scope export', () => {
+  const PAGE_CONTEXT = {
+    contextPath: '', spaceKey: 'TEST', spaceName: 'Test Space', contentType: 'page', pageId: '101', pageTitle: 'Child Page',
+  };
+  const CHILD_PAGE = { id: '101', title: 'Child Page', ancestors: [{ id: '100', title: 'Home' }] };
+
+  async function runPageExport(opts = {}) {
+    const { meta = PAGE_CONTEXT, pageStatus = 200 } = opts;
+    const scope = 'scope' in opts ? opts.scope : 'page';
+    const fetchedUrls = [];
+    const zipFiles = [];
+    const indexedPages = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        if (url.includes('/rest/api/space/')) {
+          return { ok: true, status: 200, json: async () => ({ name: 'Test Space' }) };
+        }
+        if (url.includes('?expand=ancestors')) {
+          return { ok: pageStatus === 200, status: pageStatus, json: async () => CHILD_PAGE };
+        }
+        if (url.includes('/rest/api/content?')) {
+          return { ok: true, status: 200, json: async () => ({ results: [CHILD_PAGE, { id: '100', title: 'Home', ancestors: [] }], _links: {} }) };
+        }
+        if (url.includes('/child/')) {
+          return { ok: true, status: 200, json: async () => ({ results: [], _links: {} }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ body: { view: { value: '<p>Content</p>' } } }) };
+      },
+    });
+    ctx.chrome.scripting.executeScript = async () => [{ result: meta }];
+    ctx.JSZip = class {
+      file(path) { zipFiles.push(path); }
+      async generateAsync() { return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); }
+    };
+    ctx.pageToFolderName = (title) => ctx.sanitizeZipPathSegment(title);
+    const buildPageIndex = ctx.buildPageIndex;
+    ctx.buildPageIndex = (pages, root) => { indexedPages.push(...pages); return buildPageIndex(pages, root); };
+    ctx.chrome.runtime.sendMessage = async (msg) => {
+      ctx._sendMessageCalls.push(msg);
+      if (msg.action === 'convert-html') return { markdown: '# md' };
+      return { ok: true, ready: true };
+    };
+
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const portMsgs = [];
+    await ctx.runExport({ postMessage(m) { portMsgs.push(m); } }, 1, 'https://confluence.example.com/x', scope);
+    const downloads = ctx._sendMessageCalls.filter(m => m.action === 'trigger-download').map(m => m.filename);
+    return { fetchedUrls, zipFiles, indexedPages, portMsgs, downloads };
+  }
+
+  it('fetches only the current page with its ancestors', async () => {
+    const { fetchedUrls, indexedPages } = await runPageExport();
+    assert.ok(fetchedUrls.includes('https://confluence.example.com/rest/api/content/101?expand=ancestors'));
+    assert.ok(!fetchedUrls.some(u => u.includes('/rest/api/content?')), 'no space page list');
+    assert.deepEqual(indexedPages.map(p => p.id), ['101']);
+    assert.deepEqual(indexedPages[0].ancestors.map(a => a.title), ['Home']);
+  });
+
+  it('downloads one zip named {Space}-{PageTitle}.zip plus the log', async () => {
+    const { downloads, zipFiles, portMsgs } = await runPageExport();
+    assert.deepEqual(downloads, ['Test-Space-Child-Page.zip', 'Test-Space-export.log']);
+    assert.equal(zipFiles.filter(f => f.endsWith('.md')).length, 1);
+    assert.equal(portMsgs.at(-1).type, 'done');
+    assert.equal(portMsgs.at(-1).message, 'Done! 1 page in 1 zip');
+  });
+
+  it('fails with "No page open." when the tab shows no page', async () => {
+    const { portMsgs, downloads } = await runPageExport({ meta: { ...PAGE_CONTEXT, contentType: 'blogpost' } });
+    assert.deepEqual({ ...portMsgs.at(-1) }, { type: 'error', message: 'No page open.' });
+    assert.ok(!downloads.some(f => f.endsWith('.zip')));
+  });
+
+  it('reports an expired session when the page request returns 401', async () => {
+    const { portMsgs } = await runPageExport({ pageStatus: 401 });
+    assert.equal(portMsgs.at(-1).type, 'error');
+    assert.match(portMsgs.at(-1).message, /Session expired/);
+  });
+
+  it('reports a failed page request (e.g. deleted page) instead of crashing', async () => {
+    const { portMsgs, downloads } = await runPageExport({ pageStatus: 404 });
+    assert.deepEqual({ ...portMsgs.at(-1) }, { type: 'error', message: 'Page request failed (HTTP 404).' });
+    assert.ok(!downloads.some(f => f.endsWith('.zip')));
+  });
+
+  it('space scope still exports every page under the space name', async () => {
+    const { downloads, fetchedUrls, portMsgs } = await runPageExport({ scope: 'space' });
+    assert.ok(fetchedUrls.some(u => u.includes('/rest/api/content?spaceKey=TEST')));
+    assert.ok(!fetchedUrls.some(u => u.includes('?expand=ancestors') && u.includes('/content/101')));
+    assert.equal(downloads[0], 'Test-Space.zip');
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip');
+  });
+
+  it('defaults to space scope when the start message has no scope', async () => {
+    const { downloads } = await runPageExport({ scope: undefined });
+    assert.equal(downloads[0], 'Test-Space.zip');
+  });
+});
+
 describe('buildExtractScript', () => {
   it('generates a valid bash script with correct space name and chunk count', () => {
     const ctx = buildMockContext();
