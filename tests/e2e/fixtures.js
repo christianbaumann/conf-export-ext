@@ -5,10 +5,12 @@ import { fileURLToPath } from 'url';
 const extensionPath = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export const test = base.extend({
-  // Persistent Chrome context with the extension loaded
-  context: async ({}, use) => {
+  // Persistent Chromium context with the extension loaded. channel 'chromium' is the full
+  // Chromium build: chromium-headless-shell (the default for headless) does not load extensions.
+  context: async ({ headless }, use) => {
     const context = await chromium.launchPersistentContext('', {
-      headless: false,
+      channel: 'chromium',
+      headless,
       acceptDownloads: true,
       args: [
         `--disable-extensions-except=${extensionPath}`,
