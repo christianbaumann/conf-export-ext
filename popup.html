@@ -9,11 +9,15 @@
 <body>
   <div class="container">
     <h1>Conf Export Ext</h1>
-    <p id="status">Ready</p>
+    <div id="context" hidden>
+      <p id="space-line"></p>
+      <p id="page-line"></p>
+    </div>
+    <p id="status">Detecting…</p>
     <div id="progress-bar-wrap" hidden>
       <div id="progress-bar"></div>
     </div>
-    <button id="action-btn">Export Space</button>
+    <button id="space-btn" disabled>Export whole space</button>
   </div>
   <script src="popup.js"></script>
 </body>

@@ -12,6 +12,7 @@ const EXPOSE_INTERNALS = `
 this.htmlToMarkdown = htmlToMarkdown;
 this.ensureOffscreenDocument = ensureOffscreenDocument;
 this.runExport = runExport;
+this.detectConfluenceContext = detectConfluenceContext;
 this.safePostMessage = safePostMessage;
 this.buildExtractScript = buildExtractScript;
 this.triggerTextDownload = triggerTextDownload;
@@ -286,6 +287,93 @@ describe('service worker keepalive during export', () => {
         'expected keepalive interval to be cleared after error',
       );
     }
+  });
+});
+
+describe('detectConfluenceContext', () => {
+  const META = {
+    contextPath: '/wiki',
+    spaceKey: 'ENG',
+    spaceName: 'Engineering',
+    contentType: 'page',
+    pageId: '42',
+    pageTitle: 'Onboarding',
+  };
+
+  function detect(meta) {
+    const ctx = buildMockContext();
+    ctx.chrome.scripting.executeScript = async () => [{ result: meta }];
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    return ctx.detectConfluenceContext(1, 'https://confluence.example.com/wiki/spaces/ENG');
+  }
+
+  it('returns space and page on a Confluence page', async () => {
+    assert.deepEqual({ ...await detect(META) }, {
+      baseUrl: 'https://confluence.example.com/wiki',
+      spaceKey: 'ENG',
+      spaceName: 'Engineering',
+      pageId: '42',
+      pageTitle: 'Onboarding',
+    });
+  });
+
+  it('omits the page when content-type is not page', async () => {
+    const result = await detect({ ...META, contentType: 'blogpost' });
+    assert.equal(result.spaceName, 'Engineering');
+    assert.equal(result.pageId, undefined);
+    assert.equal(result.pageTitle, undefined);
+  });
+
+  it('omits the page on a space overview (no content-type)', async () => {
+    const result = await detect({ ...META, contentType: null, pageId: null, pageTitle: null });
+    assert.equal(result.spaceKey, 'ENG');
+    assert.equal(result.pageId, undefined);
+  });
+
+  it('omits the page when page-title is missing', async () => {
+    const result = await detect({ ...META, pageTitle: null });
+    assert.equal(result.pageId, undefined);
+  });
+
+  it('falls back to the space key when space-name is missing', async () => {
+    const result = await detect({ ...META, spaceName: null });
+    assert.equal(result.spaceName, 'ENG');
+  });
+
+  it('throws on a non-Confluence tab', async () => {
+    await assert.rejects(detect({ contextPath: '', spaceKey: null }), /Not a Confluence space page\./);
+  });
+});
+
+describe('detect port action', () => {
+  async function postDetect(executeScript) {
+    const ctx = buildMockContext();
+    ctx.chrome.scripting.executeScript = executeScript;
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const messages = [];
+    let onMessage;
+    const port = {
+      name: 'export',
+      postMessage(msg) { messages.push(msg); },
+      onMessage: { addListener(fn) { onMessage = fn; } },
+    };
+    ctx._onConnectListeners[0](port);
+    onMessage({ action: 'detect', tabId: 1, tabUrl: 'https://confluence.example.com/x' });
+    await new Promise(r => setImmediate(r));
+    return { messages, ctx };
+  }
+
+  it('posts the detected context', async () => {
+    const { messages } = await postDetect(async () => [{ result: { contextPath: '', spaceKey: 'TEST' } }]);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, 'context');
+    assert.equal(messages[0].context.spaceKey, 'TEST');
+  });
+
+  it('posts the not-Confluence error when the script cannot run in the tab', async () => {
+    const { messages, ctx } = await postDetect(async () => { throw new Error('Cannot access a chrome:// URL'); });
+    assert.deepEqual({ ...messages[0] }, { type: 'context', error: 'Not a Confluence space page.' });
+    assert.equal(ctx.LOG_BUFFER.length, 0);
   });
 });
 

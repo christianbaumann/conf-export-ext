@@ -15,8 +15,8 @@ Chrome extension that exports an entire Confluence space to Markdown files, pack
 ## Usage
 
 1. Navigate to any page in the Confluence space you want to export.
-2. Click the extension icon.
-3. Click **Export Space**.
+2. Click the extension icon. The popup shows the detected space and page; on tabs that are not a Confluence space page, export is disabled.
+3. Click **Export whole space**.
 4. Zip file(s) named `<SpaceName>.zip` (or `<SpaceName>-1.zip`, `-2.zip`, etc.) will download automatically.
 
 ## Installation

@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures.js';
+import { test, expect, openPopup } from './fixtures.js';
 import JSZip from 'jszip';
 
 const MOCK_BASE = 'http://confluence.mock';
@@ -7,7 +7,15 @@ const MOCK_CONFLUENCE_HTML = `<!DOCTYPE html><html><head></head><body>
 <script>
 window.AJS = {
   contextPath: () => '',
-  Meta: { get: (k) => k === 'space-key' ? 'TEST' : null },
+  Meta: {
+    get: (k) => ({
+      'space-key': 'TEST',
+      'space-name': 'Test Space',
+      'content-type': 'page',
+      'page-id': '100',
+      'page-title': 'Home',
+    })[k] ?? null,
+  },
 };
 </script>
 <h1>Mock Confluence Page</h1>
@@ -110,11 +118,9 @@ async function triggerExportAndCapture(context, extensionId) {
 
   const sw = await interceptDownloads(context);
 
-  const popup = await context.newPage();
-  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-  await mockPage.bringToFront();
+  const popup = await openPopup(context, extensionId, mockPage);
 
-  await popup.evaluate(() => document.getElementById('action-btn').click());
+  await popup.locator('#space-btn').click();
 
   await popup.waitForFunction(
     () => document.getElementById('status').textContent.startsWith('Done!'),
@@ -144,7 +150,7 @@ test.describe('Export flow — mock Confluence server', () => {
     const { popup } = await triggerExportAndCapture(context, extensionId);
 
     await expect(popup.locator('#status')).toHaveText(`Done! ${SIMPLE_PAGES.length} pages in 1 zip`);
-    await expect(popup.locator('#action-btn')).toBeEnabled({ timeout: 500 });
+    await expect(popup.locator('#space-btn')).toBeEnabled({ timeout: 500 });
     await expect(popup.locator('#progress-bar-wrap')).toBeHidden({ timeout: 500 });
   });
 });
@@ -275,9 +281,7 @@ test.describe('Zip content verification', () => {
 
     await interceptDownloads(context);
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
+    const popup = await openPopup(context, extensionId, mockPage);
 
     // Install observers BEFORE triggering export to catch transient progress bar
     await popup.evaluate(() => {
@@ -295,7 +299,7 @@ test.describe('Zip content verification', () => {
       new MutationObserver(check).observe(bar, { attributes: true, attributeFilter: ['style'] });
     });
 
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    await popup.locator('#space-btn').click();
 
     await popup.waitForFunction(
       () => document.getElementById('status').textContent.startsWith('Done!'),
@@ -355,17 +359,15 @@ test.describe('Error handling', () => {
     const mockPage = await context.newPage();
     await mockPage.goto(`${MOCK_BASE}/spaces/TEST/pages/100/Home`);
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
+    const popup = await openPopup(context, extensionId, mockPage);
 
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    await popup.locator('#space-btn').click();
 
     await expect(popup.locator('#status')).toHaveText(
       'Session expired. Reload Confluence and retry.',
       { timeout: 5000 },
     );
-    await expect(popup.locator('#action-btn')).toBeEnabled({ timeout: 500 });
+    await expect(popup.locator('#space-btn')).toBeEnabled({ timeout: 500 });
     await expect(popup.locator('#progress-bar-wrap')).toBeHidden({ timeout: 500 });
   });
 });
@@ -518,10 +520,8 @@ test.describe('Chunked zip export', () => {
       self.addEventListener('unhandledrejection', (e) => { globalThis.__swErrors.push(e.reason?.message ?? String(e.reason)); });
     });
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await mockPage.bringToFront();
-    await popup.evaluate(() => document.getElementById('action-btn').click());
+    const popup = await openPopup(context, extensionId, mockPage);
+    await popup.locator('#space-btn').click();
 
     // Wait briefly for export to start, then close the popup (disconnects port)
     await popup.waitForFunction(

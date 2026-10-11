@@ -22,6 +22,16 @@ h1 {
   font-weight: 600;
 }
 
+#context {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#context[hidden] {
+  display: none;
+}
+
 #status {
   color: #555;
   font-size: 13px;
@@ -43,7 +53,7 @@ h1 {
   transition: width 0.2s ease;
 }
 
-#action-btn {
+#space-btn {
   padding: 8px 16px;
   background: #1a73e8;
   color: #fff;
@@ -53,11 +63,11 @@ h1 {
   font-size: 14px;
 }
 
-#action-btn:hover {
+#space-btn:hover {
   background: #1558b0;
 }
 
-#action-btn:disabled {
+#space-btn:disabled {
   background: #aaa;
   cursor: not-allowed;
 }

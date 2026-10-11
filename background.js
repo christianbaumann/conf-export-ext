@@ -54,23 +54,48 @@ function safePostMessage(port, msg) {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'export') return;
   port.onMessage.addListener(({ action, tabId, tabUrl }) => {
+    if (action === 'detect') postContext(port, tabId, tabUrl);
     if (action === 'start') runExport(port, tabId, tabUrl);
   });
 });
+
+const NOT_CONFLUENCE_ERROR = 'Not a Confluence space page.';
 
 async function detectConfluenceContext(tabId, tabUrl) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
-    func: () => ({
-      contextPath: globalThis.AJS?.contextPath?.() ?? '',
-      spaceKey: globalThis.AJS?.Meta?.get?.('space-key') ?? null,
-    }),
+    func: () => {
+      const meta = (key) => globalThis.AJS?.Meta?.get?.(key) ?? null;
+      return {
+        contextPath: globalThis.AJS?.contextPath?.() ?? '',
+        spaceKey: meta('space-key'),
+        spaceName: meta('space-name'),
+        contentType: meta('content-type'),
+        pageId: meta('page-id'),
+        pageTitle: meta('page-title'),
+      };
+    },
   });
-  const { contextPath, spaceKey } = results[0].result;
-  if (!spaceKey) throw new Error('Not a Confluence space page.');
+  const { contextPath, spaceKey, spaceName, contentType, pageId, pageTitle } = results[0].result;
+  if (!spaceKey) throw new Error(NOT_CONFLUENCE_ERROR);
   const { origin } = new URL(tabUrl);
-  return { baseUrl: origin + contextPath, spaceKey };
+  const context = { baseUrl: origin + contextPath, spaceKey, spaceName: spaceName ?? spaceKey };
+  if (contentType === 'page' && pageId && pageTitle) Object.assign(context, { pageId, pageTitle });
+  return context;
+}
+
+// No dbg() here: detection runs on every popup open, and buffered log lines
+// would be mistaken for a crashed export by recoverPriorRunLog().
+async function postContext(port, tabId, tabUrl) {
+  try {
+    const context = await detectConfluenceContext(tabId, tabUrl);
+    safePostMessage(port, { type: 'context', context });
+  } catch (err) {
+    // executeScript also throws on chrome://, extension and other restricted tabs.
+    console.warn(LOG_PREFIX, 'detect failed', err.message);
+    safePostMessage(port, { type: 'context', error: NOT_CONFLUENCE_ERROR });
+  }
 }
 
 async function fetchSpaceName(baseUrl, spaceKey) {
