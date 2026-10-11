@@ -33,7 +33,8 @@ Chrome extension that exports a Confluence page or an entire Confluence space to
 ```bash
 npm install          # install dev tooling (ESLint, Playwright)
 npm test             # lint + unit tests
-npm run test:e2e     # Playwright E2E tests
+npm run test:e2e     # Playwright E2E tests (headless Chromium)
+npx playwright test --headed   # E2E tests with a visible browser window
 npm run icons        # render icons/src/*.svg to icons/icon{16,32,48,128}.png
 ```
 

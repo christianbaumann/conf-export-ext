@@ -5,10 +5,14 @@ import { fileURLToPath } from 'url';
 const extensionPath = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export const test = base.extend({
-  // Persistent Chrome context with the extension loaded
-  context: async ({}, use) => {
+  // Persistent Chromium context with the extension loaded. channel 'chromium' is the full
+  // Chromium build: chromium-headless-shell (the default for headless) does not load extensions.
+  context: async ({ headless }, use) => {
     const context = await chromium.launchPersistentContext('', {
-      headless: false,
+      channel: 'chromium',
+      headless,
+      // Headless only: the background-only copy hides windows.
+      executablePath: headless ? process.env.E2E_BACKGROUND_CHROMIUM : undefined,
       acceptDownloads: true,
       args: [
         `--disable-extensions-except=${extensionPath}`,
