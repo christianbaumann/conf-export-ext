@@ -11,6 +11,8 @@ export const test = base.extend({
     const context = await chromium.launchPersistentContext('', {
       channel: 'chromium',
       headless,
+      // Headless only: the background-only copy hides windows.
+      executablePath: headless ? process.env.E2E_BACKGROUND_CHROMIUM : undefined,
       acceptDownloads: true,
       args: [
         `--disable-extensions-except=${extensionPath}`,
