@@ -147,6 +147,11 @@ async function fetchPageContent(baseUrl, pageId) {
   const t0 = performance.now();
   const res = await fetch(url, { credentials: 'include' });
   if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+  if (!res.ok) {
+    dbgWarn(`fetchPageContent id=${pageId} FAILED`, `status=${res.status}`);
+    const html = `<p><strong>Export of this page failed (HTTP ${res.status}).</strong></p>`;
+    return { html, metadata: {}, failedStatus: res.status };
+  }
   const data = await res.json();
   const html = data.body?.view?.value ?? '';
   dbg(`fetchPageContent id=${pageId}`, `status=${res.status}`, `html=${html.length}B`, elapsed(t0));
@@ -166,12 +171,18 @@ function toPageMetadata({ _links, history, version, metadata }) {
 }
 
 const ATTACHMENT_LIMIT = 200;
+const ATTACHMENTS_FAILED_NOTE =
+  '<p><strong>Export of this page is incomplete: its attachment list could not be loaded.</strong></p>';
 
 async function fetchPageAttachments(baseUrl, pageId) {
   const url = `${baseUrl}/rest/api/content/${pageId}/child/attachment?limit=${ATTACHMENT_LIMIT}`;
   const t0 = performance.now();
   const res = await fetch(url, { credentials: 'include' });
   if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
+  if (!res.ok) {
+    dbgWarn(`fetchPageAttachments id=${pageId} FAILED`, `status=${res.status}`);
+    return null;
+  }
   const data = await res.json();
   dbg(`fetchPageAttachments id=${pageId}`, `count=${(data.results ?? []).length}`, elapsed(t0));
   return data.results ?? [];
@@ -367,6 +378,7 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
 async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, doneOffset = 0, totalPages = pages.length) {
   const total = totalPages;
   let done = doneOffset;
+  let failed = 0;
 
   for (let i = 0; i < pages.length; i += FETCH_CONCURRENCY) {
     const batch = pages.slice(i, i + FETCH_CONCURRENCY);
@@ -374,7 +386,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      const [{ html: rawHtml, metadata }, attachments, comments] = await Promise.all([
+      const [{ html: rawHtml, metadata, failedStatus }, attachments, comments] = await Promise.all([
         fetchPageContent(baseUrl, page.id),
         fetchPageAttachments(baseUrl, page.id),
         fetchPageComments(baseUrl, page.id),
@@ -382,7 +394,8 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
       const { zipPath } = pageIndex.get(page.id);
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
-      let html = await downloadDrawioDiagrams(attachments, rawHtml, baseUrl, zipFolder, zip);
+      let html = await downloadDrawioDiagrams(attachments ?? [], rawHtml, baseUrl, zipFolder, zip);
+      if (!attachments && !failedStatus) html = ATTACHMENTS_FAILED_NOTE + html;
       html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
@@ -398,11 +411,13 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
       });
       zip.file(zipPath, frontmatter + markdown);
       done++;
+      if (failedStatus || !attachments) failed++;
       dbg(`page done id=${page.id} "${page.title}"`, `md=${markdown.length}B`, elapsed(pageT0));
       safePostMessage(port, { type: 'progress', current: done, total, message: page.title });
     }));
     dbg(`batch done`, elapsed(batchT0));
   }
+  return failed;
 }
 
 const OFFSCREEN_READY_LIMIT = 50;
@@ -583,6 +598,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   const runMetadata = { space_key: spaceKey, space_name: spaceName, exported: new Date().toISOString() };
 
   let globalDone = 0;
+  let failedPages = 0;
   for (let c = 0; c < totalChunks; c++) {
     const chunk = chunks[c];
     const zip = new JSZip();
@@ -590,7 +606,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
 
     dbg(`--- chunk ${c + 1}/${totalChunks} (${chunk.length} pages) ---`);
     safePostMessage(port, { type: 'progress', message: `Exporting pages${chunkLabel}…`, current: globalDone, total: pages.length });
-    await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, globalDone, pages.length);
+    failedPages += await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, globalDone, pages.length);
     globalDone += chunk.length;
 
     const filename = totalChunks > 1
@@ -607,7 +623,8 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   }
 
   dbg('=== EXPORT DONE ===', `${pages.length} pages`, `${totalChunks} zip(s)`, elapsed(exportT0));
-  safePostMessage(port, { type: 'done', message: `Done! ${pluralize(pages.length, 'page')} in ${pluralize(totalChunks, 'zip')}` });
+  const failedNote = failedPages > 0 ? `, ${pluralize(failedPages, 'page')} failed` : '';
+  safePostMessage(port, { type: 'done', message: `Done! ${pluralize(pages.length, 'page')} in ${pluralize(totalChunks, 'zip')}${failedNote}` });
   } catch (err) {
     dbgWarn('=== EXPORT FAILED ===', err.message, elapsed(exportT0));
     safePostMessage(port, { type: 'error', message: err.message });

@@ -543,6 +543,68 @@ describe('frontmatter in exported pages', () => {
   });
 });
 
+describe('failed page requests', () => {
+  const PAGES = [
+    { id: '1', title: 'Good', ancestors: [] },
+    { id: '2', title: 'Broken', ancestors: [] },
+  ];
+  // An HTML error page, as sent by a proxy or an overloaded server.
+  const errorPage = async () => ({
+    ok: false, status: 500, json: async () => { throw new SyntaxError('Unexpected token <'); },
+  });
+
+  async function runExportWithBrokenPage(brokenUrlPart = '/content/2') {
+    const files = new Map();
+    const portMsgs = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        const ok = (json) => ({ ok: true, status: 200, json: async () => json });
+        if (url.includes('/rest/api/space/')) return ok({ name: 'Test Space' });
+        if (url.includes('/rest/api/content?')) return ok({ results: PAGES, _links: {} });
+        if (url.includes(brokenUrlPart)) return errorPage();
+        if (url.includes('/child/')) return ok({ results: [], _links: {} });
+        return ok({ body: { view: { value: '<p>Content</p>' } } });
+      },
+    });
+    ctx.JSZip = class {
+      file(path, content) { files.set(path, content); }
+      async generateAsync() { return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); }
+    };
+    ctx.chrome.runtime.sendMessage = async (msg) => (
+      msg.action === 'convert-html' ? { markdown: msg.html } : { ok: true, ready: true }
+    );
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    await ctx.runExport({ postMessage(m) { portMsgs.push(m); } }, 1, 'https://wiki.example.com/x');
+    return { files, portMsgs };
+  }
+
+  it('exports the other pages and marks the failed one', async () => {
+    const { files } = await runExportWithBrokenPage();
+
+    assert.equal(files.get('Good.md'), '<p>Content</p>');
+    assert.equal(files.get('Broken.md'), '<p><strong>Export of this page failed (HTTP 500).</strong></p>');
+  });
+
+  it('marks a page whose attachment list fails, as its diagrams are missing', async () => {
+    const { files, portMsgs } = await runExportWithBrokenPage('/content/2/child/attachment');
+
+    assert.equal(
+      files.get('Broken.md'),
+      '<p><strong>Export of this page is incomplete: its attachment list could not be loaded.</strong></p><p>Content</p>',
+    );
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip, 1 page failed');
+  });
+
+  it('reports the number of failed pages when done', async () => {
+    const { portMsgs } = await runExportWithBrokenPage();
+
+    assert.deepEqual(
+      { ...portMsgs.at(-1) },
+      { type: 'done', message: 'Done! 2 pages in 1 zip, 1 page failed' },
+    );
+  });
+});
+
 describe('buildExtractScript', () => {
   it('generates a valid bash script with correct space name and chunk count', () => {
     const ctx = buildMockContext();
@@ -920,6 +982,16 @@ describe('fetchPageContent', () => {
 
       assert.equal(metadata.url, undefined);
     }
+  });
+
+  it('returns a failure note instead of an empty page on an error response', async () => {
+    const { ctx } = setup({ message: 'No permission' }, 403);
+
+    const { html, metadata, failedStatus } = await ctx.fetchPageContent(BASE_URL, '42');
+
+    assert.equal(html, '<p><strong>Export of this page failed (HTTP 403).</strong></p>');
+    assert.equal(failedStatus, 403);
+    assert.deepEqual(Object.keys(metadata), []);
   });
 
   it('throws on 401 response', async () => {

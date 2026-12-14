@@ -6,6 +6,7 @@ Chrome extension that exports a Confluence page or an entire Confluence space to
 
 - Converts Confluence HTML pages to Markdown (via Turndown)
 - Starts every Markdown file with YAML frontmatter: `title`, `url`, `page_id`, `space_key`, `space_name`, `ancestors`, `created_by`, `created`, `updated_by`, `updated`, `version`, `tags` (Confluence labels) and `exported` (same value in all files of one export). Keys without a value are omitted. Names of page authors are therefore part of every export
+- Continues when a page cannot be loaded: its file holds a note saying that the export failed or is incomplete and the popup reports the number of failed pages
 - Preserves the page hierarchy as a nested folder structure
 - Downloads images and attachments into per-page subdirectories
 - Rewrites internal Confluence links to relative Markdown paths
