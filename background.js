@@ -143,14 +143,26 @@ async function fetchPage(baseUrl, pageId) {
 }
 
 async function fetchPageContent(baseUrl, pageId) {
-  const url = `${baseUrl}/rest/api/content/${pageId}?expand=body.view`;
+  const url = `${baseUrl}/rest/api/content/${pageId}?expand=body.view,history,version,metadata.labels`;
   const t0 = performance.now();
   const res = await fetch(url, { credentials: 'include' });
   if (res.status === 401) throw new Error('Session expired. Reload Confluence and retry.');
   const data = await res.json();
   const html = data.body?.view?.value ?? '';
   dbg(`fetchPageContent id=${pageId}`, `status=${res.status}`, `html=${html.length}B`, elapsed(t0));
-  return html;
+  return { html, metadata: toPageMetadata(data) };
+}
+
+function toPageMetadata({ _links, history, version, metadata }) {
+  return {
+    url: _links?.base && _links.webui ? _links.base + _links.webui : undefined,
+    created_by: history?.createdBy?.displayName,
+    created: history?.createdDate,
+    updated_by: version?.by?.displayName,
+    updated: version?.when,
+    version: version?.number,
+    tags: metadata?.labels?.results?.map(label => label.name),
+  };
 }
 
 const ATTACHMENT_LIMIT = 200;
@@ -362,7 +374,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      const [rawHtml, attachments, comments] = await Promise.all([
+      const [{ html: rawHtml }, attachments, comments] = await Promise.all([
         fetchPageContent(baseUrl, page.id),
         fetchPageAttachments(baseUrl, page.id),
         fetchPageComments(baseUrl, page.id),

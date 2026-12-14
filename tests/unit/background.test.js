@@ -17,6 +17,7 @@ this.safePostMessage = safePostMessage;
 this.buildExtractScript = buildExtractScript;
 this.triggerTextDownload = triggerTextDownload;
 this.triggerDownload = triggerDownload;
+this.fetchPageContent = fetchPageContent;
 this.fetchPageAttachments = fetchPageAttachments;
 this.fetchPageComments = fetchPageComments;
 this.downloadDrawioDiagrams = downloadDrawioDiagrams;
@@ -779,6 +780,87 @@ describe('fetchPageAttachments', () => {
 
     await assert.rejects(
       () => ctx.fetchPageAttachments('https://wiki.example.com', '42'),
+      { message: 'Session expired. Reload Confluence and retry.' },
+    );
+  });
+});
+
+describe('fetchPageContent', () => {
+  const BASE_URL = 'https://wiki.example.com';
+  const FULL_RESPONSE = {
+    body: { view: { value: '<p>x</p>' } },
+    history: { createdBy: { displayName: 'Ada' }, createdDate: '2025-11-12T09:14:00.000+01:00' },
+    version: { by: { displayName: 'Grace' }, when: '2026-06-03T16:02:00.000+02:00', number: 14 },
+    metadata: { labels: { results: [{ name: 'release' }, { name: 'howto' }] } },
+    _links: { base: BASE_URL, webui: '/display/KEY/Page' },
+  };
+
+  function setup(data, status = 200) {
+    const fetchedUrls = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        return { ok: status === 200, status, json: async () => data };
+      },
+    });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    return { ctx, fetchedUrls };
+  }
+
+  it('requests body, history, version and labels in a single call', async () => {
+    const { ctx, fetchedUrls } = setup(FULL_RESPONSE);
+
+    await ctx.fetchPageContent(BASE_URL, '42');
+
+    assert.deepEqual(fetchedUrls, [
+      `${BASE_URL}/rest/api/content/42?expand=body.view,history,version,metadata.labels`,
+    ]);
+  });
+
+  it('maps the response to html and metadata', async () => {
+    const { ctx } = setup(FULL_RESPONSE);
+
+    const result = await ctx.fetchPageContent(BASE_URL, '42');
+
+    // JSON round-trip: objects from the vm context have foreign prototypes.
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+      html: '<p>x</p>',
+      metadata: {
+        url: `${BASE_URL}/display/KEY/Page`,
+        created_by: 'Ada',
+        created: '2025-11-12T09:14:00.000+01:00',
+        updated_by: 'Grace',
+        updated: '2026-06-03T16:02:00.000+02:00',
+        version: 14,
+        tags: ['release', 'howto'],
+      },
+    });
+  });
+
+  it('leaves metadata undefined when the response lacks the fields', async () => {
+    const { ctx } = setup({ body: { view: { value: '<p>x</p>' } } });
+
+    const { html, metadata } = await ctx.fetchPageContent(BASE_URL, '42');
+
+    assert.equal(html, '<p>x</p>');
+    assert.deepEqual(Object.values(metadata).filter(v => v !== undefined), []);
+  });
+
+  it('leaves url undefined when only one link part is present', async () => {
+    for (const _links of [{ base: BASE_URL }, { webui: '/display/KEY/Page' }]) {
+      const { ctx } = setup({ _links });
+
+      const { metadata } = await ctx.fetchPageContent(BASE_URL, '42');
+
+      assert.equal(metadata.url, undefined);
+    }
+  });
+
+  it('throws on 401 response', async () => {
+    const { ctx } = setup({}, 401);
+
+    await assert.rejects(
+      () => ctx.fetchPageContent(BASE_URL, '42'),
       { message: 'Session expired. Reload Confluence and retry.' },
     );
   });
