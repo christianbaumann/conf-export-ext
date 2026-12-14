@@ -9,9 +9,9 @@
     "icons": "node scripts/build-icons.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "^1.50.0",
-    "eslint": "^10.1.0",
-    "jszip": "^3.10.1",
+    "@playwright/test": "^1.65.2",
+    "eslint": "^10.16.0",
+    "jszip": "^3.10.2",
     "linkedom": "^0.16.0"
   }
 }
