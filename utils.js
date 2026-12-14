@@ -1,4 +1,4 @@
-/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders, addCommentsToHtml */
+/* exported pageToFilename, pageToFolderName, buildPageIndex, computeRelativePath, rewriteInternalLinks, escapeParensForMarkdown, replaceEmojis, CONFLUENCE_EMOTICON_MAP, sanitizeZipPathSegment, sanitizeZipFilename, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter */
 
 const UNSAFE_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
@@ -312,4 +312,33 @@ function addCommentsToHtml(html, comments) {
 
   const section = sectionItems.length > 0 ? `<h2>Comments</h2>${listHtml(sectionItems)}` : '';
   return `${annotateMarkers(html, markers, footnoteIdsByRef)}\n${section}${footnotes.join('')}`;
+}
+
+const FRONTMATTER_KEYS = [
+  'title', 'url', 'page_id', 'space_key', 'space_name', 'ancestors',
+  'created_by', 'created', 'updated_by', 'updated', 'version', 'tags', 'exported',
+];
+
+// DEL, C1 controls, line separators and non-characters: JSON.stringify keeps them raw, YAML rejects or folds them.
+const YAML_UNSAFE_CHARS = /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/g;
+
+// JSON scalars are valid YAML, which keeps ':', quotes and newlines in names and titles safe.
+function yamlScalar(value) {
+  return JSON.stringify(value)
+    .replace(YAML_UNSAFE_CHARS, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+function yamlValue(value) {
+  return Array.isArray(value) ? `[${value.map(yamlScalar).join(', ')}]` : yamlScalar(value);
+}
+
+function hasValue(value) {
+  return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
+}
+
+function buildFrontmatter(meta) {
+  const lines = FRONTMATTER_KEYS
+    .filter(key => hasValue(meta[key]))
+    .map(key => `${key}: ${yamlValue(meta[key])}`);
+  return ['---', ...lines, '---', '', ''].join('\n');
 }

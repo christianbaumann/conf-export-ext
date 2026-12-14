@@ -22,6 +22,7 @@ const {
   sanitizeZipFilename,
   replaceDrawioPlaceholders,
   addCommentsToHtml,
+  buildFrontmatter,
 } = ctx;
 
 describe('pageToFilename', () => {
@@ -595,5 +596,76 @@ describe('addCommentsToHtml — inline comments', () => {
     const footer = { ...inline('1', null), extensions: { location: 'footer' } };
     const result = addCommentsToHtml(marker('r1'), [footer, inline('2', 'r1')]);
     assert.ok(result.indexOf('<h2>Comments</h2>') < result.indexOf('class="cee-footnote"'));
+  });
+});
+
+describe('buildFrontmatter', () => {
+  const META = {
+    title: 'Release Prozess: Übersicht',
+    url: 'https://wiki.example.com/display/KEY/Release+Prozess',
+    page_id: '123456',
+    space_key: 'KEY',
+    space_name: 'Team Space',
+    ancestors: ['Home', 'Prozesse'],
+    created_by: 'Baumann, Christian (EXTERN: TED)',
+    created: '2025-11-12T09:14:00.000+01:00',
+    updated_by: 'Baumann, Christian (EXTERN: TED)',
+    updated: '2026-06-03T16:02:00.000+02:00',
+    version: 14,
+    tags: ['release', 'howto'],
+    exported: '2026-12-14T08:43:26.000Z',
+  };
+
+  it('emits all keys in fixed order, followed by a blank line', () => {
+    const reversed = Object.fromEntries(Object.entries(META).reverse());
+    assert.equal(buildFrontmatter(reversed), [
+      '---',
+      'title: "Release Prozess: Übersicht"',
+      'url: "https://wiki.example.com/display/KEY/Release+Prozess"',
+      'page_id: "123456"',
+      'space_key: "KEY"',
+      'space_name: "Team Space"',
+      'ancestors: ["Home", "Prozesse"]',
+      'created_by: "Baumann, Christian (EXTERN: TED)"',
+      'created: "2025-11-12T09:14:00.000+01:00"',
+      'updated_by: "Baumann, Christian (EXTERN: TED)"',
+      'updated: "2026-06-03T16:02:00.000+02:00"',
+      'version: 14',
+      'tags: ["release", "howto"]',
+      'exported: "2026-12-14T08:43:26.000Z"',
+      '---',
+      '',
+      '',
+    ].join('\n'));
+  });
+
+  it('escapes quotes, backslashes and newlines in strings and list items', () => {
+    const value = 'Say "hi": C:\\temp\nÄöü';
+    const escaped = '"Say \\"hi\\": C:\\\\temp\\nÄöü"';
+    assert.equal(
+      buildFrontmatter({ title: value, tags: [value, 'a, b'] }),
+      `---\ntitle: ${escaped}\ntags: [${escaped}, "a, b"]\n---\n\n`,
+    );
+  });
+
+  it('escapes characters that JSON leaves raw but YAML rejects or folds', () => {
+    const value = 'a\u007fb\u0085c\u0096d\u2028e\u2029f\ufffeg';
+    const escaped = '"a\\u007fb\\u0085c\\u0096d\\u2028e\\u2029f\\ufffeg"';
+    assert.equal(
+      buildFrontmatter({ title: value, tags: [value] }),
+      `---\ntitle: ${escaped}\ntags: [${escaped}]\n---\n\n`,
+    );
+  });
+
+  it('omits keys without a value', () => {
+    const result = buildFrontmatter({
+      title: 'T',
+      url: undefined,
+      created_by: null,
+      updated_by: '',
+      ancestors: [],
+      tags: [],
+    });
+    assert.equal(result, '---\ntitle: "T"\n---\n\n');
   });
 });
