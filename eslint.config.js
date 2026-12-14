@@ -30,6 +30,7 @@ const swGlobals = {
   performance: 'readonly',
   btoa: 'readonly',
   Uint8Array: 'readonly',
+  TextEncoder: 'readonly',
   clearTimeout: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',

@@ -508,7 +508,9 @@ function buildExtractScript(safeName, totalChunks) {
 }
 
 async function triggerTextDownload(text, filename) {
-  const base64 = btoa(text);
+  // btoa() only accepts Latin-1, page titles in the log can hold any character.
+  const bytes = new TextEncoder().encode(text);
+  const base64 = bytesSliceToBase64(bytes, 0, bytes.length);
   await chrome.runtime.sendMessage({
     action: 'trigger-download',
     base64,

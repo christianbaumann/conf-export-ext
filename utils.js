@@ -336,9 +336,15 @@ function hasValue(value) {
   return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
 }
 
+// Confluence can deliver list entries without a value, e.g. an ancestor without a title.
+function withoutEmptyItems(value) {
+  return Array.isArray(value) ? value.filter(hasValue) : value;
+}
+
 function buildFrontmatter(meta) {
   const lines = FRONTMATTER_KEYS
-    .filter(key => hasValue(meta[key]))
-    .map(key => `${key}: ${yamlValue(meta[key])}`);
+    .map(key => [key, withoutEmptyItems(meta[key])])
+    .filter(([, value]) => hasValue(value))
+    .map(([key, value]) => `${key}: ${yamlValue(value)}`);
   return ['---', ...lines, '---', '', ''].join('\n');
 }

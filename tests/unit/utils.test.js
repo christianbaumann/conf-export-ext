@@ -657,6 +657,14 @@ describe('buildFrontmatter', () => {
     );
   });
 
+  // Confluence can deliver an ancestor without a title.
+  it('omits list items without a value', () => {
+    assert.equal(
+      buildFrontmatter({ ancestors: ['Home', undefined, null, ''], tags: [undefined] }),
+      '---\nancestors: ["Home"]\n---\n\n',
+    );
+  });
+
   it('omits keys without a value', () => {
     const result = buildFrontmatter({
       title: 'T',
