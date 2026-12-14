@@ -40,6 +40,7 @@ const swGlobals = {
   escapeParensForMarkdown: 'readonly',
   replaceEmojis: 'readonly',
   replaceDrawioPlaceholders: 'readonly',
+  buildFrontmatter: 'readonly',
   CONFLUENCE_EMOTICON_MAP: 'readonly',
   // from vendor/emoji-map.js (loaded via importScripts)
   EMOJI_SHORTCODE_MAP: 'readonly',

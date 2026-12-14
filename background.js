@@ -1,4 +1,4 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter */
 
 importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js');
 
@@ -364,7 +364,7 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
   return rewritten;
 }
 
-async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset = 0, totalPages = pages.length) {
+async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, doneOffset = 0, totalPages = pages.length) {
   const total = totalPages;
   let done = doneOffset;
 
@@ -374,7 +374,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
     dbg(`batch ${i / FETCH_CONCURRENCY + 1}`, `pages ${i + 1}–${Math.min(i + FETCH_CONCURRENCY, pages.length)} of ${pages.length}`);
     await Promise.all(batch.map(async (page) => {
       const pageT0 = performance.now();
-      const [{ html: rawHtml }, attachments, comments] = await Promise.all([
+      const [{ html: rawHtml, metadata }, attachments, comments] = await Promise.all([
         fetchPageContent(baseUrl, page.id),
         fetchPageAttachments(baseUrl, page.id),
         fetchPageComments(baseUrl, page.id),
@@ -389,7 +389,14 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, doneOffset =
       html = await downloadAttachments(html, baseUrl, zipFolder, zip);
 
       const markdown = await htmlToMarkdown(html);
-      zip.file(zipPath, markdown);
+      const frontmatter = buildFrontmatter({
+        ...metadata,
+        ...runMetadata,
+        title: page.title,
+        page_id: page.id,
+        ancestors: page.ancestors?.map(ancestor => ancestor.title),
+      });
+      zip.file(zipPath, frontmatter + markdown);
       done++;
       dbg(`page done id=${page.id} "${page.title}"`, `md=${markdown.length}B`, elapsed(pageT0));
       safePostMessage(port, { type: 'progress', current: done, total, message: page.title });
@@ -573,6 +580,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   }
   const totalChunks = chunks.length;
   dbg(`${pages.length} pages → ${totalChunks} zip chunk(s)`);
+  const runMetadata = { space_key: spaceKey, space_name: spaceName, exported: new Date().toISOString() };
 
   let globalDone = 0;
   for (let c = 0; c < totalChunks; c++) {
@@ -582,7 +590,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
 
     dbg(`--- chunk ${c + 1}/${totalChunks} (${chunk.length} pages) ---`);
     safePostMessage(port, { type: 'progress', message: `Exporting pages${chunkLabel}…`, current: globalDone, total: pages.length });
-    await exportAllPages(chunk, pageIndex, baseUrl, zip, port, globalDone, pages.length);
+    await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, globalDone, pages.length);
     globalDone += chunk.length;
 
     const filename = totalChunks > 1

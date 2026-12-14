@@ -136,6 +136,7 @@ function buildMockContext(overrides = {}) {
     escapeParensForMarkdown: (s) => s,
     replaceEmojis: (html) => html,
     addCommentsToHtml: (html) => html,
+    buildFrontmatter: () => '',
     replaceDrawioPlaceholders: (html, imgs) => {
       if (imgs.length === 0) return html;
       for (const { relativePath, name } of imgs) {
@@ -474,6 +475,71 @@ describe('page-scope export', () => {
   it('defaults to space scope when the start message has no scope', async () => {
     const { downloads } = await runPageExport({ scope: undefined });
     assert.equal(downloads[0], 'Test-Space.zip');
+  });
+});
+
+describe('frontmatter in exported pages', () => {
+  const HOME = { id: '1', title: 'Home', ancestors: [] };
+  const CHILD = { id: '2', title: 'Child Page', ancestors: [HOME] };
+
+  function tickingDate() {
+    let ms = 0;
+    return class extends Date {
+      toISOString() { return new Date(++ms).toJSON(); }
+    };
+  }
+
+  async function runSpaceExport(pages) {
+    const files = new Map();
+    const metas = [];
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        const ok = (json) => ({ ok: true, status: 200, json: async () => json });
+        if (url.includes('/rest/api/space/')) return ok({ name: 'Test Space' });
+        if (url.includes('/rest/api/content?')) return ok({ results: pages, _links: {} });
+        if (url.includes('/child/')) return ok({ results: [], _links: {} });
+        return ok({ body: { view: { value: '<p>Content</p>' } }, version: { number: 3 } });
+      },
+    });
+    ctx.Date = tickingDate();
+    ctx.JSZip = class {
+      file(path, content) { files.set(path, content); }
+      async generateAsync() { return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); }
+    };
+    ctx.buildFrontmatter = (meta) => { metas.push(meta); return `---\n${meta.page_id}\n---\n\n`; };
+    ctx.chrome.runtime.sendMessage = async (msg) => (
+      msg.action === 'convert-html' ? { markdown: '# md' } : { ok: true, ready: true }
+    );
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    await ctx.runExport({ postMessage() {} }, 1, 'https://wiki.example.com/x');
+    return { files, metas };
+  }
+
+  it('prepends the frontmatter to the converted Markdown', async () => {
+    const { files } = await runSpaceExport([HOME]);
+    assert.equal(files.get('Home.md'), '---\n1\n---\n\n# md');
+  });
+
+  it('adds page, space and run values to the fetched metadata', async () => {
+    const { metas } = await runSpaceExport([CHILD]);
+    const meta = JSON.parse(JSON.stringify(metas[0]));
+    assert.match(meta.exported, /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+    delete meta.exported;
+    assert.deepEqual(meta, {
+      version: 3,
+      title: 'Child Page',
+      page_id: '2',
+      ancestors: ['Home'],
+      space_key: 'TEST',
+      space_name: 'Test Space',
+    });
+  });
+
+  it('uses one exported timestamp for all pages of a multi-chunk export', async () => {
+    const pages = Array.from({ length: 53 }, (_, i) => ({ id: String(i), title: `Page-${i}`, ancestors: [] }));
+    const { metas } = await runSpaceExport(pages);
+    assert.equal(metas.length, pages.length);
+    assert.equal(new Set(metas.map(m => m.exported)).size, 1);
   });
 });
 

@@ -25,6 +25,44 @@ window.AJS = {
 
 const MOCK_CONFLUENCE_HTML = mockConfluenceHtml();
 
+function mockPageMetadata(pageId) {
+  return {
+    history: { createdBy: { displayName: 'Anna Kurz' }, createdDate: '2025-11-12T09:14:00.000+01:00' },
+    version: { by: { displayName: 'Meyer, Bob' }, when: '2026-06-03T16:02:00.000+02:00', number: 14 },
+    metadata: { labels: { results: [{ name: 'release' }, { name: 'howto' }] } },
+    _links: { base: MOCK_BASE, webui: `/display/TEST/${pageId}` },
+  };
+}
+
+function expectedFrontmatter({ pageId, title, ancestors }) {
+  return [
+    '---',
+    `title: "${title}"`,
+    `url: "${MOCK_BASE}/display/TEST/${pageId}"`,
+    `page_id: "${pageId}"`,
+    'space_key: "TEST"',
+    'space_name: "Test Space"',
+    `ancestors: ["${ancestors.join('", "')}"]`,
+    'created_by: "Anna Kurz"',
+    'created: "2025-11-12T09:14:00.000+01:00"',
+    'updated_by: "Meyer, Bob"',
+    'updated: "2026-06-03T16:02:00.000+02:00"',
+    'version: 14',
+    'tags: ["release", "howto"]',
+  ];
+}
+
+const EXPORTED_LINE = /^exported: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"$/;
+
+function expectFrontmatter(markdown, page, bodyStart) {
+  const lines = markdown.split('\n');
+  const expected = expectedFrontmatter(page);
+  expect(lines.slice(0, expected.length)).toEqual(expected);
+  const [exported, end, blank, body] = lines.slice(expected.length);
+  expect(exported).toMatch(EXPORTED_LINE);
+  expect([end, blank, body]).toEqual(['---', '', bodyStart]);
+}
+
 const SIMPLE_PAGES = [
   { id: '100', title: 'Home', ancestors: [] },
   { id: '101', title: 'Child Page', ancestors: [{ id: '100', title: 'Home' }] },
@@ -55,7 +93,7 @@ function buildMockRouter(pages, content, { attachmentBodies = {}, pageAttachment
     } else if (/^\/rest\/api\/content\/\d+$/.test(url.pathname)) {
       const pageId = url.pathname.split('/').pop();
       await route.fulfill({
-        json: { body: { view: { value: content[pageId] ?? '<p>Empty.</p>' } } },
+        json: { body: { view: { value: content[pageId] ?? '<p>Empty.</p>' } }, ...mockPageMetadata(pageId) },
       });
     } else if (url.pathname === '/rest/api/content') {
       await route.fulfill({ json: { results: pages, _links: {} } });
@@ -280,6 +318,14 @@ test.describe('Zip content verification', () => {
     expect(childMd).toMatch(/^## Child/m);
   });
 
+  test('page files start with the frontmatter, followed by the Markdown body', async ({ context, extensionId }) => {
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(PAGES, CONTENT));
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+
+    const md = await zip.file('Home/Child-Page/Grandchild.md').async('string');
+    expectFrontmatter(md, { pageId: '102', title: 'Grandchild', ancestors: ['Home', 'Child Page'] }, '### Grandchild');
+  });
+
   test('progress bar fills during export', async ({ context, extensionId }) => {
     await context.route(`${MOCK_BASE}/**`, buildMockRouter(PAGES, CONTENT));
 
@@ -375,6 +421,13 @@ test.describe('Page export', () => {
     const mdPaths = Object.keys(zips[0].zip.files).filter(p => p.endsWith('.md'));
     expect(mdPaths).toEqual(['Home/Child-Page.md']);
     await expect(popup.locator('#status')).toHaveText('Done! 1 page in 1 zip');
+  });
+
+  test('the page file starts with the frontmatter', async ({ context, extensionId }) => {
+    const { zip } = await exportChildPage(context, extensionId);
+
+    const md = await zip.file('Home/Child-Page.md').async('string');
+    expectFrontmatter(md, { pageId: '101', title: 'Child Page', ancestors: ['Home'] }, '## Child');
   });
 
   test('page attachments land in the page folder, as in a space export', async ({ context, extensionId }) => {
