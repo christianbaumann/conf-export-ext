@@ -45,6 +45,7 @@ function buildMockContext(overrides = {}) {
     console: { log() {}, warn() {} },
     performance: { now: () => 0 },
     Uint8Array,
+    TextEncoder,
     setTimeout(fn) {
       const id = ++timeoutIdCounter;
       // Fire synchronously to keep tests deterministic; clearTimeout becomes a no-op.
@@ -643,6 +644,20 @@ describe('triggerTextDownload', () => {
     assert.equal(call.filename, 'test.sh');
     assert.equal(call.mimeType, 'text/plain');
     assert.equal(Buffer.from(call.base64, 'base64').toString(), 'hello world');
+  });
+});
+
+describe('triggerTextDownload with non-Latin1 text', () => {
+  it('sends the text UTF-8 encoded', async () => {
+    const ctx = buildMockContext();
+    ctx._sendMessageResponses.push({ ok: true });
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    const text = 'Übersicht – 🚀 Zürich';
+
+    await ctx.triggerTextDownload(text, 'export.log');
+
+    const call = ctx._sendMessageCalls.find(m => m.action === 'trigger-download');
+    assert.equal(Buffer.from(call.base64, 'base64').toString('utf8'), text);
   });
 });
 

@@ -172,23 +172,41 @@ async function triggerExportAndCapture(context, extensionId, { button = '#space-
     { timeout: 10000 },
   );
 
-  // Extract captured downloads — separate zips from other files (e.g. extract script)
+  // The log is downloaded after the done message.
+  await expect.poll(
+    () => sw.evaluate(() => globalThis.__capturedDownloads.some(d => d.filename.endsWith('.log'))),
+  ).toBe(true);
+
+  // Extract captured downloads — separate zips, the log and other files (e.g. extract script)
   const downloads = await sw.evaluate(() => globalThis.__capturedDownloads);
   const zips = [];
   const otherFiles = [];
+  let log;
   for (const dl of downloads) {
     if (dl.filename.endsWith('.zip')) {
       zips.push({ zip: await JSZip.loadAsync(Buffer.from(dl.data)), filename: dl.filename, url: dl.url });
+    } else if (dl.filename.endsWith('.log')) {
+      log = { filename: dl.filename, text: Buffer.from(dl.data).toString('utf-8') };
     } else {
       otherFiles.push({ filename: dl.filename, data: Buffer.from(dl.data), url: dl.url });
     }
   }
 
   // For backward compat: return first zip as `zip` and `filename`
-  return { zip: zips[0].zip, filename: zips[0].filename, zips, otherFiles, popup, mockPage };
+  return { zip: zips[0].zip, filename: zips[0].filename, zips, otherFiles, log, popup, mockPage };
 }
 
 test.describe('Export flow — mock Confluence server', () => {
+  test('downloads the debug log as UTF-8, also with non-Latin1 titles', async ({ context, extensionId }) => {
+    const pages = [{ id: '100', title: 'Zürich 🚀 Привет', ancestors: [] }];
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(pages, { '100': '<p>x</p>' }));
+
+    const { log } = await triggerExportAndCapture(context, extensionId);
+
+    expect(log.filename).toBe('Test-Space-export.log');
+    expect(log.text).toContain(pages[0].title);
+  });
+
   test('completes full export and shows done message', async ({ context, extensionId }) => {
     await context.route(`${MOCK_BASE}/**`, buildMockRouter(SIMPLE_PAGES, SIMPLE_CONTENT));
 
@@ -675,7 +693,7 @@ test.describe('Chunked zip export', () => {
     expect(disconnectErrors).toEqual([]);
 
     const downloads = await sw.evaluate(() => globalThis.__capturedDownloads);
-    expect(downloads.length).toBe(1);
+    expect(downloads.filter(d => d.filename.endsWith('.zip')).length).toBe(1);
   });
 
   test('produces single zip without part suffix when pages fit in one chunk', async ({ context, extensionId }) => {
