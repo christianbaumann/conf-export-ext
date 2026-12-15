@@ -84,7 +84,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
