@@ -33,10 +33,15 @@ const swGlobals = {
   Uint8Array: 'readonly',
   TextEncoder: 'readonly',
   clearTimeout: 'readonly',
+  document: 'readonly',
+  MouseEvent: 'readonly',
+  Event: 'readonly',
   Blob: 'readonly',
   window: 'readonly',
   HTMLAnchorElement: 'readonly',
   atob: 'readonly',
+  // from download-capture.js (loaded via importScripts)
+  captureDownload: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',
   pageToFolderName: 'readonly',
@@ -88,7 +93,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js', 'download-capture.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js', 'download-capture.js', 'mural-export.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',

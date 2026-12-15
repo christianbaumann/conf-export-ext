@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  [hidden] { display: none; }
+  #banner { position: fixed; inset: 0; background: #fffe; }
+</style>
+</head>
+<body>
+<div id="banner" hidden>
+  <p>We use cookies</p>
+  <button>Accept All</button>
+  <button id="reject">Reject All</button>
+</div>
+<button aria-label="Mural options" id="options">...</button>
+<div role="menu" id="menu" hidden>
+  <div role="menuitem" id="download-item">Download mural <kbd>⌘E</kbd></div>
+  <div role="menuitem">Rename mural</div>
+</div>
+<div id="panel" hidden>
+  <div role="combobox" id="format" aria-label="Format" tabindex="0">PDF file</div>
+  <ul role="listbox" id="formats" hidden>
+    <li role="option">PDF file</li>
+    <li role="option">PNG image</li>
+    <li role="option">HTML and data files, zipped</li>
+    <li role="option">CSV spreadsheet (sticky notes)</li>
+  </ul>
+  <div role="radiogroup" aria-label="Download options">
+    <label><input type="radio" name="scope" value="all" checked> All content</label>
+    <label><input type="radio" name="scope" value="selection"> Selection</label>
+    <label><input type="radio" name="scope" value="outline"> Outline</label>
+  </div>
+  <button id="cancel">Cancel</button>
+  <button id="download">Download</button>
+</div>
+<script>
+  const params = new URLSearchParams(location.search);
+  const failing = (params.get('fail') || '').split(',');
+  const FILES = {
+    'PDF file': { name: 'PI-1.pdf', seed: 1, length: 900, http: true },
+    'PNG image': { name: 'PI-1.png', seed: 2, length: 1200 },
+    'HTML and data files, zipped': { name: 'PI-1.zip', seed: 3, length: 1500 },
+    'CSV spreadsheet (sticky notes)': { name: 'PI-1.csv', seed: 4, length: 600 },
+  };
+  const $ = (id) => document.getElementById(id);
+  let blocked = false;
+  let format = 'PDF file';
+  $('banner').hidden = params.get('banner') === '0';
+  blocked = !$('banner').hidden;
+  $('reject').onclick = () => { $('banner').hidden = true; blocked = false; };
+  $('options').onclick = () => { if (!blocked) $('menu').hidden = false; };
+  $('download-item').onclick = () => { $('menu').hidden = true; $('panel').hidden = false; };
+  $('format').onclick = () => { $('formats').hidden = false; };
+  $('cancel').onclick = () => { $('panel').hidden = true; };
+  document.querySelectorAll('[role=option]').forEach((li) => {
+    li.onclick = () => { format = li.textContent; $('format').textContent = format; $('formats').hidden = true; };
+  });
+  function pattern(seed, length) {
+    const bytes = new Uint8Array(length);
+    for (let i = 0; i < length; i++) bytes[i] = (i * 31 + seed) % 256;
+    return bytes;
+  }
+  $('download').onclick = () => {
+    const file = FILES[format];
+    if (failing.includes(format) || failing.includes('all')) return;
+    const a = document.createElement('a');
+    if (file.http) {
+      a.href = 'http://files.stub/export/' + file.name;
+    } else {
+      a.href = URL.createObjectURL(new Blob([pattern(file.seed, file.length)]));
+      a.download = file.name;
+    }
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    $('panel').hidden = true;
+  };
+</script>
+</body>
+</html>
