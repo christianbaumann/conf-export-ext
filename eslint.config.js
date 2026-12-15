@@ -37,6 +37,7 @@ const swGlobals = {
   pageToFolderName: 'readonly',
   buildPageIndex: 'readonly',
   computeRelativePath: 'readonly',
+  sanitizeZipPathSegment: 'readonly',
   rewriteInternalLinks: 'readonly',
   escapeParensForMarkdown: 'readonly',
   replaceEmojis: 'readonly',
@@ -82,7 +83,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js'],
+    files: ['background.js', 'utils.js', 'design-output.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
