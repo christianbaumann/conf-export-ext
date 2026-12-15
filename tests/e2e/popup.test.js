@@ -53,3 +53,59 @@ test.describe('Popup — context detection', () => {
     await expect(popup.locator('#space-btn')).toBeDisabled();
   });
 });
+
+test.describe('Popup — linked designs option', () => {
+  const PAGE_META = {
+    'space-key': 'ENG', 'space-name': 'Engineering', 'content-type': 'page', 'page-id': '42', 'page-title': 'Onboarding',
+  };
+
+  async function openReadyPopup(context, extensionId) {
+    const tab = await openTab(context, confluenceHtml(PAGE_META));
+    const popup = await openPopup(context, extensionId, tab);
+    await expect(popup.locator('#status')).toHaveText('Ready');
+    return popup;
+  }
+
+  async function captureStartMessage(popup, buttonSelector) {
+    await popup.evaluate(() => {
+      window.sentMessages = [];
+      chrome.runtime.connect = () => ({
+        onMessage: { addListener() {} },
+        postMessage: (msg) => window.sentMessages.push(msg),
+        disconnect() {},
+      });
+    });
+    await popup.locator(buttonSelector).click();
+    return popup.evaluate(() => window.sentMessages[0]);
+  }
+
+  test('checkbox is unchecked on open', async ({ context, extensionId }) => {
+    const popup = await openReadyPopup(context, extensionId);
+
+    await expect(popup.getByLabel('Export linked Figma and Mural designs')).not.toBeChecked();
+  });
+
+  for (const [name, button, scope] of [['page', '#page-btn', 'page'], ['space', '#space-btn', 'space']]) {
+    test(`${name} export sends designs: false when unchecked`, async ({ context, extensionId }) => {
+      const popup = await openReadyPopup(context, extensionId);
+      const msg = await captureStartMessage(popup, button);
+
+      expect(msg).toMatchObject({ action: 'start', scope, designs: false });
+    });
+
+    test(`${name} export sends designs: true when checked`, async ({ context, extensionId }) => {
+      const popup = await openReadyPopup(context, extensionId);
+      await popup.getByLabel('Export linked Figma and Mural designs').check();
+      const msg = await captureStartMessage(popup, button);
+
+      expect(msg).toMatchObject({ action: 'start', scope, designs: true });
+    });
+  }
+
+  test('checkbox is disabled while an export runs', async ({ context, extensionId }) => {
+    const popup = await openReadyPopup(context, extensionId);
+    await captureStartMessage(popup, '#space-btn');
+
+    await expect(popup.getByLabel('Export linked Figma and Mural designs')).toBeDisabled();
+  });
+});

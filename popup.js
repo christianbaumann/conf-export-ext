@@ -4,6 +4,7 @@ const status = document.getElementById('status');
 const contextBox = document.getElementById('context');
 const spaceLine = document.getElementById('space-line');
 const pageLine = document.getElementById('page-line');
+const designsCheckbox = document.getElementById('designs-checkbox');
 const progressWrap = document.getElementById('progress-bar-wrap');
 const progressBar = document.getElementById('progress-bar');
 
@@ -16,6 +17,7 @@ let hasPage = false;
 function setButtonsEnabled(enabled) {
   pageBtn.disabled = !enabled || !hasPage;
   spaceBtn.disabled = !enabled;
+  designsCheckbox.disabled = !enabled;
 }
 
 function renderContext({ context, error }) {
@@ -58,7 +60,7 @@ function startExport(scope) {
   // disconnected because Chrome terminated the service worker.
   const port = chrome.runtime.connect({ name: 'export' });
   port.onMessage.addListener(onExportMessage);
-  port.postMessage({ action: 'start', tabId: tab?.id, tabUrl: tab?.url, scope });
+  port.postMessage({ action: 'start', tabId: tab?.id, tabUrl: tab?.url, scope, designs: designsCheckbox.checked });
 }
 
 pageBtn.addEventListener('click', () => startExport(SCOPE_PAGE));

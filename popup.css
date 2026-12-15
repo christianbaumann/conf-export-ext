@@ -53,6 +53,13 @@ h1 {
   transition: width 0.2s ease;
 }
 
+#designs-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
 button {
   padding: 8px 16px;
   background: #1a73e8;
