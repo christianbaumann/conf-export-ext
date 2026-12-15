@@ -33,6 +33,10 @@ const swGlobals = {
   Uint8Array: 'readonly',
   TextEncoder: 'readonly',
   clearTimeout: 'readonly',
+  Blob: 'readonly',
+  window: 'readonly',
+  HTMLAnchorElement: 'readonly',
+  atob: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',
   pageToFolderName: 'readonly',
@@ -84,7 +88,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js', 'download-capture.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
