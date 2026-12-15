@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const backgroundSrc = readFileSync(join(__dir, '../../background.js'), 'utf8');
+const plantumlSrc = readFileSync(join(__dir, '../../plantuml.js'), 'utf8');
 
 const EXPOSE_INTERNALS = `
 this.htmlToMarkdown = htmlToMarkdown;
@@ -22,6 +23,7 @@ this.fetchPageAttachments = fetchPageAttachments;
 this.fetchPageComments = fetchPageComments;
 this.downloadDrawioDiagrams = downloadDrawioDiagrams;
 this.downloadAttachments = downloadAttachments;
+this.exportPlantumlDiagrams = exportPlantumlDiagrams;
 this.LOG_BUFFER = LOG_BUFFER;
 this.LOG_STORAGE_KEY = LOG_STORAGE_KEY;
 `;
@@ -158,6 +160,7 @@ function buildMockContext(overrides = {}) {
     _timeouts: timeouts,
   };
 
+  runInNewContext(plantumlSrc, ctx);
   return ctx;
 }
 
@@ -1384,5 +1387,114 @@ describe('downloadAttachments', () => {
 
     assert.deepEqual(files, ['Home/images/shot.png']);
     assert.deepEqual(links, ['Home/images/shot.png']);
+  });
+});
+
+describe('exportPlantumlDiagrams', () => {
+  const PNG_BYTES = [0x89, 0x50, 0x4e, 0x47];
+  const PNG_BASE64 = Buffer.from(PNG_BYTES).toString('base64');
+
+  function svgFor(title) {
+    return `&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;10px&quot; height=&quot;10px&quot;&gt;&lt;text&gt;${title}&lt;/text&gt;&lt;/svg&gt;`;
+  }
+
+  function macro(id, name, title) {
+    return `<div class="plantuml-macro"><div id="viewer-${id}"></div>`
+      + `<script>//<![CDATA[ createViewer('${id}', '${name}', 'fit', 'bottom', \`${svgFor(title)}\`); //]]></script></div>`;
+  }
+
+  function makeMockZip() {
+    const files = {};
+    return { file(path, data) { files[path] = data; }, _files: files };
+  }
+
+  function setup({ render } = {}) {
+    const renders = [];
+    const ctx = buildMockContext();
+    ctx.chrome.runtime.sendMessage = async (msg) => {
+      renders.push(msg);
+      return render ? render(msg, renders.length) : { base64: PNG_BASE64 };
+    };
+    runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
+    return { ctx, renders };
+  }
+
+  it('writes svg and png per diagram and links the png to the svg', async () => {
+    const { ctx } = setup();
+    const zip = makeMockZip();
+    const html = `<p>a</p>${macro('id1', 'flow-a', 'A')}${macro('id2', 'flow-b', 'B')}`;
+
+    const result = await ctx.exportPlantumlDiagrams(html, '100', 'Home', zip, new Map());
+
+    assert.deepEqual(Object.keys(zip._files).sort(), [
+      'Home/images/flow-a.png', 'Home/images/flow-a.svg', 'Home/images/flow-b.png', 'Home/images/flow-b.svg',
+    ]);
+    assert.deepEqual([...zip._files['Home/images/flow-a.png']], PNG_BYTES);
+    assert.ok(zip._files['Home/images/flow-a.svg'].startsWith('<svg'));
+    assert.ok(result.includes('<a href="./images/flow-a.svg"><img data-plantuml-id="id1" alt="flow-a" src="./images/flow-a.png"></a>'));
+    assert.ok(!result.includes('createViewer'));
+  });
+
+  it('gives diagrams with the same name distinct files', async () => {
+    const { ctx } = setup();
+    const zip = makeMockZip();
+
+    await ctx.exportPlantumlDiagrams(`${macro('id1', 'flow', 'A')}${macro('id2', 'flow', 'B')}`, '100', 'Home', zip, new Map());
+
+    assert.deepEqual(Object.keys(zip._files).sort(), [
+      'Home/images/flow-2.png', 'Home/images/flow-2.svg', 'Home/images/flow.png', 'Home/images/flow.svg',
+    ]);
+  });
+
+  it('names an unnamed diagram plantuml-<n>', async () => {
+    const { ctx } = setup();
+    const zip = makeMockZip();
+
+    await ctx.exportPlantumlDiagrams(macro('id1', '', 'A'), '100', '', zip, new Map());
+
+    assert.ok('images/plantuml-1.svg' in zip._files);
+  });
+
+  it('keeps names of different pages in one folder apart', async () => {
+    const { ctx } = setup();
+    const zip = makeMockZip();
+    const reserved = new Map();
+
+    await ctx.exportPlantumlDiagrams(macro('id1', 'flow', 'A'), '100', 'Home', zip, reserved);
+    await ctx.exportPlantumlDiagrams(macro('id2', 'flow', 'B'), '101', 'Home', zip, reserved);
+
+    assert.ok('Home/images/flow.svg' in zip._files && 'Home/images/flow-2.svg' in zip._files);
+  });
+
+  it('embeds the svg when the png render reports an error', async () => {
+    const { ctx } = setup({ render: () => ({ error: 'SVG could not be loaded' }) });
+    const zip = makeMockZip();
+
+    const result = await ctx.exportPlantumlDiagrams(macro('id1', 'flow', 'A'), '100', 'Home', zip, new Map());
+
+    assert.deepEqual(Object.keys(zip._files), ['Home/images/flow.svg']);
+    assert.ok(result.includes('<img data-plantuml-id="id1" alt="flow" src="./images/flow.svg">'));
+    assert.ok(!result.includes('<a href'));
+  });
+
+  it('embeds the svg when the offscreen document never answers', async () => {
+    const { ctx } = setup({ render: () => undefined });
+    const zip = makeMockZip();
+
+    const result = await ctx.exportPlantumlDiagrams(macro('id1', 'flow', 'A'), '100', 'Home', zip, new Map());
+
+    assert.deepEqual(Object.keys(zip._files), ['Home/images/flow.svg']);
+    assert.ok(result.includes('src="./images/flow.svg"'));
+  });
+
+  it('returns pages without diagrams unchanged and renders nothing', async () => {
+    const { ctx, renders } = setup();
+    const zip = makeMockZip();
+
+    const result = await ctx.exportPlantumlDiagrams('<p>plain</p>', '100', 'Home', zip, new Map());
+
+    assert.equal(result, '<p>plain</p>');
+    assert.deepEqual(Object.keys(zip._files), []);
+    assert.equal(renders.length, 0);
   });
 });

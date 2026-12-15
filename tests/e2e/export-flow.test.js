@@ -830,6 +830,55 @@ test.describe('Draw.io diagram export', () => {
   });
 });
 
+test.describe('PlantUML export', () => {
+  const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47];
+
+  function plantumlMacro(id, name, label) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120px" height="60px" viewBox="0 0 120 60">'
+      + `<rect x="5" y="5" width="110" height="50" fill="#fee"/><text x="15" y="35">${label}</text></svg>`;
+    const escaped = svg.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return `<div class="plantuml-macro"><div id="viewer-${id}"></div>`
+      + `<script type="text/javascript">//<![CDATA[ createViewer('${id}', '${name}', 'fit', 'bottom', \`${escaped}\`); //]]></script></div>`;
+  }
+
+  const PAGES = [{ id: '600', title: 'Flows', ancestors: [] }, { id: '601', title: 'Plain', ancestors: [] }];
+  const CONTENT = {
+    '600': `<h1>Flows</h1>${plantumlMacro('aa11', 'login flow', 'One')}<p>between</p>${plantumlMacro('bb22', 'login flow', 'Two')}`,
+    '601': '<p>No diagrams here.</p>',
+  };
+
+  test('page with two diagrams: zip has svg and png per diagram and the markdown links them', async ({ context, extensionId }) => {
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(PAGES, CONTENT));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+    const allPaths = Object.keys(zip.files);
+
+    for (const name of ['login-flow', 'login-flow-2']) {
+      expect(allPaths).toContain(`images/${name}.svg`);
+      expect(allPaths).toContain(`images/${name}.png`);
+      const png = await zip.file(`images/${name}.png`).async('uint8array');
+      expect([...png.slice(0, PNG_SIGNATURE.length)]).toEqual(PNG_SIGNATURE);
+    }
+    expect(await zip.file('images/login-flow.svg').async('string')).toContain('One</text>');
+
+    const md = await zip.file('Flows.md').async('string');
+    expect(md).toContain('[![login flow](./images/login-flow.png)](./images/login-flow.svg)');
+    expect(md).toContain('[![login flow](./images/login-flow-2.png)](./images/login-flow-2.svg)');
+    expect(md).not.toContain('createViewer');
+    expect(md).not.toContain('&lt;svg');
+  });
+
+  test('page without diagrams is exported unchanged', async ({ context, extensionId }) => {
+    await context.route(`${MOCK_BASE}/**`, buildMockRouter(PAGES, CONTENT));
+
+    const { zip } = await triggerExportAndCapture(context, extensionId);
+
+    const md = await zip.file('Plain.md').async('string');
+    expect(md).toContain('No diagrams here.');
+    expect(md).not.toContain('images/');
+  });
+});
+
 test.describe('Comment export', () => {
   function comment(id, author, date, body, parentId) {
     return {

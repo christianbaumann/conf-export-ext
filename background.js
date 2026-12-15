@@ -1,6 +1,6 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter, extractPlantumlDiagrams, fillPlantumlImages */
 
-importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'mural-export.js', 'figma-export.js');
+importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js');
 
 const PAGE_LIMIT = 50;
 const FETCH_CONCURRENCY = 5;
@@ -319,6 +319,76 @@ function reserveUniqueZipPath(localPath, sourceKey, reservedPaths) {
   return candidate;
 }
 
+const PLANTUML_RENDER_ATTEMPTS = 3;
+const PLANTUML_IMAGE_DIR = 'images';
+const PLANTUML_PNG_EXT = 'png';
+const PLANTUML_SVG_EXT = 'svg';
+
+function base64ToUint8Array(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function renderSvgToPng(svg, label) {
+  try {
+    for (let attempt = 0; attempt < PLANTUML_RENDER_ATTEMPTS; attempt++) {
+      const response = await chrome.runtime.sendMessage({ action: 'render-svg-png', svg });
+      if (response?.base64) return base64ToUint8Array(response.base64);
+      if (response?.error) {
+        dbgWarn(`  plantuml png FAILED ${label}`, response.error);
+        return null;
+      }
+      await ensureOffscreenDocument();
+    }
+    dbgWarn(`  plantuml png FAILED ${label}`, 'offscreen document did not respond');
+  } catch (err) {
+    dbgWarn(`  plantuml png FAILED ${label}`, err.message);
+  }
+  return null;
+}
+
+function plantumlZipPath(zipFolderPath, filename, sourceKey, reservedPaths) {
+  const prefix = zipFolderPath ? `${zipFolderPath}/` : '';
+  return reserveUniqueZipPath(`${prefix}${PLANTUML_IMAGE_DIR}/${filename}`, sourceKey, reservedPaths);
+}
+
+function plantumlRelativePath(zipPath) {
+  return `./${PLANTUML_IMAGE_DIR}/${escapeParensForMarkdown(zipPath.slice(zipPath.lastIndexOf('/') + 1))}`;
+}
+
+function linkPlantumlSvgs(html, svgById) {
+  return html.replace(/<img data-plantuml-id="([^"]*)"[^>]*>/g, (tag, id) =>
+    svgById.has(id) ? `<a href="${svgById.get(id)}">${tag}</a>` : tag);
+}
+
+async function exportPlantumlDiagrams(html, pageId, zipFolderPath, zip, reservedPaths) {
+  const extracted = extractPlantumlDiagrams(html);
+  if (extracted.diagrams.length === 0) return html;
+
+  const srcById = {};
+  const svgById = new Map();
+  for (const [index, diagram] of extracted.diagrams.entries()) {
+    const baseName = sanitizeZipPathSegment(diagram.name, `plantuml-${index + 1}`);
+    const sourceKey = `plantuml:${pageId}:${diagram.id}`;
+    const svgPath = plantumlZipPath(zipFolderPath, `${baseName}.${PLANTUML_SVG_EXT}`, sourceKey, reservedPaths);
+    zip.file(svgPath, diagram.svg);
+    const svgLink = plantumlRelativePath(svgPath);
+    const png = await renderSvgToPng(diagram.svg, svgPath);
+    if (!png) {
+      srcById[diagram.id] = svgLink;
+      continue;
+    }
+    const pngPath = plantumlZipPath(zipFolderPath, `${baseName}.${PLANTUML_PNG_EXT}`, sourceKey, reservedPaths);
+    zip.file(pngPath, png, { binary: true });
+    srcById[diagram.id] = plantumlRelativePath(pngPath);
+    svgById.set(diagram.id, svgLink);
+    dbg(`  plantuml ${pngPath}`, `${png.length}B`);
+  }
+  return linkPlantumlSvgs(fillPlantumlImages(extracted.html, srcById), svgById);
+}
+
 const IMG_TAG_RE = /<img\b[^>]*>/gi;
 const IMG_SRC_ATTR_RE = /\ssrc="[^"]*"/i;
 const DATA_IMAGE_SRC_RE = /\sdata-image-src="([^"]+)"/i;
@@ -400,6 +470,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
       const zipFolder = zipPath.split('/').slice(0, -1).join('/');
 
       let html = await downloadDrawioDiagrams(attachments ?? [], rawHtml, baseUrl, zipFolder, zip);
+      html = await exportPlantumlDiagrams(html, page.id, zipFolder, zip, reservedPaths);
       if (!attachments && !failedStatus) html = ATTACHMENTS_FAILED_NOTE + html;
       html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);

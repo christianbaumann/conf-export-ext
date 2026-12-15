@@ -103,4 +103,9 @@ describe('fillPlantumlImages', () => {
     assert.ok(!out.includes(FIRST_ID));
     assert.ok(out.includes('images/b.png'));
   });
+
+  it('ignores ids that only exist on the object prototype', () => {
+    const out = fillPlantumlImages('<img data-plantuml-id="toString" alt="x">', {});
+    assert.equal(out, '');
+  });
 });

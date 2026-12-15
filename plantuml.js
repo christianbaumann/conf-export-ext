@@ -87,7 +87,8 @@ function extractPlantumlDiagrams(html) {
 
 function fillPlantumlImages(html, srcById) {
   return html.replace(PLACEHOLDER_RE, (match, id) => {
-    const src = srcById[unescapeHtml(id)];
+    const key = unescapeHtml(id);
+    const src = Object.hasOwn(srcById, key) ? srcById[key] : undefined;
     return src ? match.replace(/>$/, ` src="${escapeAttribute(src)}">`) : '';
   });
 }
