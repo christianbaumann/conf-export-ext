@@ -181,6 +181,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((err) => sendResponse({ error: err.message }));
     return true;
   }
+  if (msg.action === 'shorten-xml') {
+    try {
+      const { shortenedXml } = shortenXml(msg.xml, msg.opts);
+      sendResponse(shortenedXml ?? { error: 'No ticket item in XML' });
+    } catch (err) {
+      sendResponse({ error: err.message });
+    }
+    return true;
+  }
   if (msg.action === 'blob-chunk') {
     pendingChunks.push(base64ToBytes(msg.chunk));
     sendResponse({ ok: true });

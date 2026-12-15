@@ -11,6 +11,7 @@
 - Runtime dependencies (JSZip, Turndown, …) are vendored in `vendor/` and loaded via `importScripts()` — not via npm.
 - Dev tooling (ESLint, Playwright, …) lives in `package.json` devDependencies — npm is fine for tools that never ship in the extension.
 - Icons: edit `icons/src/icon.svg` (32/48/128) and `icons/src/icon-16.svg` (16px, pixel-exact), then `npm run icons` (Playwright renders the PNGs). The PNGs are committed. `tests/unit/manifest-icons.test.js` checks every manifest icon path exists with the right size. The sibling extension `jira-ticket-exporter` is meant to share the tile and download badge (design: `.agents/changes/2026-10-11-extension-icons/design.md`).
+- `shortener.js` (Jira ticket XML shortener, offscreen action `shorten-xml`) is copied from the sibling `jira-ticket-exporter`; keep it and `tests/golden/*.shortened.xml` byte-identical to the sibling. Unit tests run it under linkedom, one E2E checks real Chrome `DOMParser`.
 
 ## Standing Orders
 - Update this file when learning something new about the project.

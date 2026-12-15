@@ -13,6 +13,7 @@ const browserGlobals = {
 const offscreenGlobals = {
   TurndownService: 'readonly',
   turndownPluginGfm: 'readonly',
+  shortenXml: 'readonly',
   setTimeout: 'readonly',
   clearTimeout: 'readonly',
   Image: 'readonly',
@@ -86,6 +87,21 @@ export default [
       ecmaVersion: 2022,
       sourceType: 'script',
       globals: { ...chromeGlobal, ...browserGlobals, ...offscreenGlobals },
+    },
+    rules: {
+      'no-unused-vars': 'error',
+      'no-undef': 'error',
+      'eqeqeq': 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+    },
+  },
+  {
+    files: ['shortener.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'script',
+      globals: { globalThis: 'readonly', URL: 'readonly', Node: 'readonly' },
     },
     rules: {
       'no-unused-vars': 'error',

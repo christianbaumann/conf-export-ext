@@ -1,0 +1,114 @@
+<item>
+  <title>[ACC-2220] Data Availability: Consume new Apis and Messages in the FE</title>
+  <link>https://jira.example.com/browse/ACC-2220</link>
+  <project id="12301" key="ACC">Autonomous Control Center</project>
+  <description>**What - What is the Problem?**
+
+To that effect we want to achive three things with this task:
+
+-   Implement the code to consume the new queries specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")
+-   Improve our zod objects by making use of the catch feature that can be added to zod schemas (take a look at the [technical documentation](https://confluence.example.com/pages/viewpage.action?pageId=379102495&amp;spaceKey=ACC&amp;title=Data%2Bavailability#Dataavailability-Errorhandling) for more information). In the end we'll be able to parse the data and gracefully degrade in case of forwards compatibility errors.
+-   Implement unit tests capable of ensuring the correct implementation both of the new queries and subscriptions and the new parsing system.
+
+**on how to test**: This development should have no user facing aspect to it being its main focus on creating the necessary framework and unit tests for the proceeding visual tasks.
+
+**Why (Value / Purpose) - Why are are doing this?**
+
+We want to be able to consume the new data structures specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql") in order increase the trust of our technical supervisor on the data he is seeing. Also, we want to make it in a way to ensure that we limit the possibility of catastrophic failure during parsing, causing the following screen:
+
+![](https://jira.example.com/secure/attachment/697629/697629_image-2026-02-13-18-26-54-377.png)
+
+**How - Technical approach / How to Test**
+
+-   **on how to test**: This development should have no user facing aspect to it being its main focus on creating the necessary framework and unit tests for the proceeding visual tasks.
+-   Technical documentation can be found on [confluence](https://confluence.example.com/pages/viewpage.action?pageId=379102495&amp;spaceKey=ACC&amp;title=Data%2Bavailability)
+
+**Notes**
+
+-   Technical documentation present in [confluence](https://confluence.example.com/pages/viewpage.action?pageId=379102495&amp;spaceKey=ACC&amp;title=Data%2Bavailability)
+-   Please look at the [figma](https://www.figma.com/design/XiBqQIfwmxVQx6x8Nn1gzS/EXAMPLE-PROJECT?node-id=438-9684&amp;t=cGLv8A8OeQ2L9g34-4) for reference
+-   Please consult the [concept page](https://confluence.example.com/pages/viewpage.action?pageId=293704594&amp;spaceKey=ACC&amp;title=Data%2Bavailability%2Bquality)
+
+**Assumptions**
+
+-   [we can't know everything before implementation - are there any major assumption that this Task is based on?]
+
+**Open questions**
+
+-   [anything to be discussed with the team during refinement]</description>
+  <key>ACC-2220</key>
+  <summary>Data Availability: Consume new Apis and Messages in the FE</summary>
+  <type>Task</type>
+  <priority>Very high</priority>
+  <status>In Review</status>
+  <created>Fri, 13 Feb 2026 18:13:52 +0100</created>
+  <updated>Tue, 31 Mar 2026 10:53:37 +0200</updated>
+  <component>FE</component>
+  <watches>5</watches>
+  <comments>
+    <comment id="2888127" author="JIRAUSER00002" created="Fri, 27 Mar 2026 14:23:00 +0100">Zod has been [upgraded to v4](https://gitlab.example.com/autonomous-offboard/projects-group/control-center/control-center-web/-/merge_requests/476) as a part of this task.</comment>
+    <comment id="2813697" author="JIRAUSER00001" created="Tue, 17 Mar 2026 10:55:19 +0100">**Refinement notes:**
+
+Receive the new data from the BE, process it differently (according to the Tech documentation), and test (create the necessary Unit and Integration tests). We need to update the Schema first.
+
+Don't spread your queries. Centralize everything.
+
+Use every query in the service?
+
+Zod schemas can be tested using unit tests. Create any edge cases for which Zod schemas would be used.  
+Effort: A lot of validation. Splitting was considered, but it makes sense to test missions and vehicles simultaneously.
+
+Impacts: at the end of this task, we won't see any visible change.</comment>
+  </comments>
+  <attachments>
+    <attachment id="697629" name="image-2026-02-13-18-26-54-377.png" size="901847" author="user2" created="Fri, 13 Feb 2026 19:26:55 +0100" />
+  </attachments>
+  <customfields>
+    <customfield id="customfield_11307">
+      <customfieldname>Checklists</customfieldname>
+      <customfieldvalues>
+        <customfieldvalue>## Definition of Ready  
++! Type &amp; Title  
++! Component assignment  
++! What?  
++! Why?  
++! Acceptance Criteria  
++! Sprint (commited)  
++! Dependencies  
++! How (to implement, to test) Refined in Dev Planning  
++! Questions answered during Refinement and Dev Planning  
++! Notes from Refinement and Dev Planning  
++! Priority (aligned)  
++! Estimate  
+## Acceptance Criteria  
++! Zod schemas do not fail completly on a partial validation error  
++! Its possible to subscribe to version two of onUpdateMission (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to subscribe to version two of onUpdateVehicle (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to subscribe to version two of onUpdateVehicleByVIN (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version two of getVehicleByVIN (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version two of getMission (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version two of listVehicles (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version two of listVehiclesByFleetId (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version one of getActiveMissionByVIN (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
++! Its possible to query to version one of getActiveMissionRouteByVIN (specified in [~~ACC-2189~~](https://jira.example.com/browse/ACC-2189 "Data Availability: Create schemas for messages, apis, and graphql")) and receive appropriate data  
+-! Unit tests created that verify the previous acceptance criterias  
+  
+## Definition of Done  
+-! Feature was tested  
+&gt; &lt;https://confluence.example.com/pages/viewpage.action?pageId=93233735&gt;  
+-! Code Review was done &amp; approved  
+-! Concept Review was done  
+-! Feature is working in Prod/Published  
+-! All necessary documentation done  
+&gt; &lt;https://confluence.example.com/display/ACC/Definition+of+Done+-+Documentation+Guidelines&gt;</customfieldvalue>
+      </customfieldvalues>
+    </customfield>
+    <customfield id="customfield_12712">
+      <customfieldname>Epic Category</customfieldname>
+      <customfieldvalues>
+        <customfieldvalue key="27965">CustomerFunction</customfieldvalue>
+      </customfieldvalues>
+    </customfield>
+  </customfields>
+  <epic-link>ATSP-56062</epic-link>
+</item>

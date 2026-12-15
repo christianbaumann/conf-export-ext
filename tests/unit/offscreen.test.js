@@ -453,3 +453,30 @@ describe('inline comment footnotes', () => {
     assert.equal(md, '[^c2]: **Anna Kurz** (2026-03-01):\n\n    One\n\n    Two');
   });
 });
+
+describe('offscreen shorten-xml', () => {
+  const OPTS = { baseUrl: 'https://jira.example.com', downloadedKeys: [], sourcePrefix: 'X', keyToPrefix: {} };
+
+  it('returns the shortened XML as a string', async () => {
+    const ctx = buildMockContext();
+    ctx.shortenXml = () => ({ shortenedXml: '<item/>', epicLink: null });
+    runInNewContext(offscreenSrc, ctx);
+    assert.equal(await sendMessage(ctx, { action: 'shorten-xml', xml: '<x/>', opts: OPTS }), '<item/>');
+  });
+
+  it('returns { error } when the shortener throws', async () => {
+    const ctx = buildMockContext();
+    ctx.shortenXml = () => { throw new Error('XML parse error'); };
+    runInNewContext(offscreenSrc, ctx);
+    const res = await sendMessage(ctx, { action: 'shorten-xml', xml: '<x', opts: OPTS });
+    assert.equal(res.error, 'XML parse error');
+  });
+
+  it('returns { error } when the XML holds no ticket item', async () => {
+    const ctx = buildMockContext();
+    ctx.shortenXml = () => ({ shortenedXml: null, epicLink: null });
+    runInNewContext(offscreenSrc, ctx);
+    const res = await sendMessage(ctx, { action: 'shorten-xml', xml: '<rss/>', opts: OPTS });
+    assert.ok(res.error);
+  });
+});
