@@ -1498,3 +1498,157 @@ describe('exportPlantumlDiagrams', () => {
     assert.equal(renders.length, 0);
   });
 });
+
+describe('linked design export', () => {
+  const MURAL_URL = 'https://app.mural.co/t/acme/m/acme/1700000000001/abc';
+  const FIGMA_URL = 'https://www.figma.com/design/AbC123/My-File';
+  const link = href => `<p><a href="${href}">d</a></p>`;
+  const file = (name) => ({ name, bytes: new Uint8Array([1, 2, 3]) });
+
+  async function runDesignExport({ pages, bodies, designs = true, chunkSize = 50, mural, figma, sessions } = {}) {
+    const files = new Map();
+    const portMsgs = [];
+    const calls = { mural: [], figma: [], sessions: [] };
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        const ok = (json) => ({ ok: true, status: 200, json: async () => json, arrayBuffer: async () => new ArrayBuffer(0) });
+        if (url.includes('/rest/api/space/')) return ok({ name: 'Test Space' });
+        if (url.includes('/rest/api/content?')) return ok({ results: pages, _links: {} });
+        if (url.includes('/child/')) return ok({ results: [], _links: {} });
+        const id = url.match(/content\/(\d+)/)[1];
+        return ok({ body: { view: { value: bodies[id] } } });
+      },
+    });
+    ctx.JSZip = class {
+      file(path, content) { files.set(path, content); }
+      async generateAsync() { return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); }
+    };
+    ctx.chrome.runtime.sendMessage = async (msg) => {
+      ctx._sendMessageCalls.push(msg);
+      return msg.action === 'convert-html' ? { markdown: msg.html } : { ok: true, ready: true };
+    };
+    for (const name of ['utils.js', 'designs.js', 'design-output.js']) {
+      runInNewContext(readFileSync(join(__dir, '../../', name), 'utf8'), ctx);
+    }
+    ctx.buildFrontmatter = () => '';
+    ctx.ensureDesignSessions = async (tools) => {
+      calls.sessions.push([...tools]);
+      return Object.fromEntries(tools.map(t => [t, sessions?.[t] ?? { tabId: 7, signedIn: true }]));
+    };
+    ctx.exportMuralBoard = async (tabId, group) => { calls.mural.push(group.key); return mural ? mural(group) : [file('board.pdf'), file('board.png')]; };
+    ctx.exportFigmaFile = async (tabId, group) => { calls.figma.push(group.key); return figma ? figma(group) : [file('f.fig')]; };
+    const src = backgroundSrc.replace('const ZIP_CHUNK_SIZE = 50;', `const ZIP_CHUNK_SIZE = ${chunkSize};`);
+    runInNewContext(src + EXPOSE_INTERNALS, ctx);
+    await ctx.runExport({ postMessage(m) { portMsgs.push(m); } }, 1, 'https://wiki.example.com/x', 'space', designs);
+    const log = ctx._sendMessageCalls.filter(m => m.filename?.endsWith('-export.log'))
+      .map(m => Buffer.from(m.base64, 'base64').toString('utf8')).join('');
+    return { files, portMsgs, calls, log };
+  }
+
+  const PAGES = [{ id: '1', title: 'A', ancestors: [] }, { id: '2', title: 'B', ancestors: [] }];
+  const BOARD_BODIES = { 1: link(MURAL_URL), 2: link(`${MURAL_URL}?wid=0-1`) };
+
+  it('leaves the export unchanged when the option is off', async () => {
+    const { files, calls, portMsgs } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES, designs: false });
+
+    assert.deepEqual([...files.keys()].sort(), ['A.md', 'B.md']);
+    assert.equal(files.get('A.md'), link(MURAL_URL));
+    assert.deepEqual(calls, { mural: [], figma: [], sessions: [] });
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip');
+  });
+
+  it('exports a board linked from two pages once and links both pages to it', async () => {
+    const { files, calls } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES });
+
+    assert.deepEqual(calls.mural, ['acme/1700000000001']);
+    assert.ok(files.has('designs/mural-1700000000001/board.pdf'));
+    assert.ok(files.has('designs/mural-1700000000001/board.png'));
+    assert.match(files.get('A.md'), /<a href="designs\/mural-1700000000001">\(local copy\)<\/a>/);
+    assert.match(files.get('B.md'), /<a href="designs\/mural-1700000000001">\(local copy\)<\/a>/);
+  });
+
+  it('checks the login of only the tools that are linked', async () => {
+    const { calls } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES });
+
+    assert.deepEqual(calls.sessions.flat(), ['mural']);
+  });
+
+  it('stores a design next to the first page that links it and links later pages relatively', async () => {
+    const pages = [{ id: '1', title: 'A', ancestors: [{ title: 'Home' }] }, { id: '2', title: 'B', ancestors: [] }];
+    const { files } = await runDesignExport({ pages, bodies: BOARD_BODIES });
+    const stored = [...files.keys()].find(f => f.endsWith('board.pdf'));
+    const folder = stored.slice(0, stored.lastIndexOf('/'));
+
+    assert.match(stored, /^Home\/.*designs\/mural-1700000000001\/board\.pdf$/);
+    assert.match(files.get('B.md'), new RegExp(`<a href="${folder.replace(/\//g, '\\/')}">\\(local copy\\)`));
+  });
+
+  it('exports a design linked from pages in different zip chunks once', async () => {
+    const { files, calls } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES, chunkSize: 1 });
+
+    assert.equal(calls.mural.length, 1);
+    assert.match(files.get('B.md'), /\(local copy\)/);
+  });
+
+  it('keeps the original link of a failed design, finishes the export and counts it', async () => {
+    const mural = async () => { throw new Error('menu changed'); };
+    const { files, portMsgs, log } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES, mural });
+
+    assert.equal(files.get('A.md'), link(MURAL_URL));
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip, 1 design failed');
+    assert.match(log, /design failed.*mural:acme\/1700000000001.*menu changed/);
+  });
+
+  it('skips all designs of a signed-out tool and says so in the log', async () => {
+    const bodies = { 1: link(MURAL_URL) + link(`${MURAL_URL.replace('1700000000001', '1700000000002')}`), 2: link(FIGMA_URL) };
+    const { calls, portMsgs, log, files } = await runDesignExport({
+      pages: PAGES, bodies, sessions: { mural: { tabId: 7, signedIn: false } },
+    });
+
+    assert.deepEqual(calls.mural, []);
+    assert.deepEqual(calls.figma, ['AbC123']);
+    assert.ok(files.has('designs/figma-My-File/f.fig'));
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip, 2 designs failed');
+    assert.match(log, /not signed in to mural/i);
+  });
+
+  it('treats a failing session check as signed out', async () => {
+    const ctxBodies = { 1: link(MURAL_URL), 2: '<p>x</p>' };
+    const { portMsgs } = await runDesignExport({
+      pages: PAGES, bodies: ctxBodies, sessions: { get mural() { throw new Error('tab gone'); } },
+    });
+
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip, 1 design failed');
+  });
+
+  it('keeps the files of a partly failed board, links it and counts it', async () => {
+    const mural = () => Object.assign([file('board.pdf')], { failures: [{ name: 'board.png', error: new Error('timeout') }] });
+    const { files, portMsgs, log } = await runDesignExport({ pages: PAGES, bodies: BOARD_BODIES, mural });
+
+    assert.ok(files.has('designs/mural-1700000000001/board.pdf'));
+    assert.match(files.get('A.md'), /\(local copy\)/);
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip, 1 design failed');
+    assert.match(log, /board\.png.*timeout/);
+  });
+
+  it('logs Figma pages without frames but does not count them as failures', async () => {
+    const figma = () => Object.assign([file('f.fig')], { skipped: ['Cover'] });
+    const { portMsgs, log } = await runDesignExport({ pages: PAGES, bodies: { 1: link(FIGMA_URL), 2: '' }, figma });
+
+    assert.equal(portMsgs.at(-1).message, 'Done! 2 pages in 1 zip');
+    assert.match(log, /Cover/);
+  });
+
+  it('numbers design progress', async () => {
+    const { portMsgs } = await runDesignExport({ pages: PAGES, bodies: { 1: link(MURAL_URL) + link(FIGMA_URL), 2: '' } });
+
+    assert.deepEqual(portMsgs.map(m => m.message).filter(m => /^Exporting design/.test(m)),
+      ['Exporting design 1/2', 'Exporting design 2/2']);
+  });
+
+  it('gives same-named files of different designs their own paths', async () => {
+    const { files } = await runDesignExport({ pages: PAGES, bodies: { 1: link(FIGMA_URL), 2: '' }, figma: () => [file('x.pdf'), file('x.pdf')] });
+
+    assert.ok(files.has('designs/figma-My-File/x.pdf') && files.has('designs/figma-My-File/x-2.pdf'));
+  });
+});

@@ -1,6 +1,6 @@
-/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter, extractPlantumlDiagrams, fillPlantumlImages */
+/* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter, extractPlantumlDiagrams, fillPlantumlImages, findDesignGroups, designKeyOf, designFolder, addLocalCopyLinks, ensureDesignSessions, exportMuralBoard, exportFigmaFile */
 
-importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js');
+importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'designs.js', 'design-output.js', 'design-session.js', 'mural-export.js', 'figma-export.js', 'plantuml.js');
 
 const PAGE_LIMIT = 50;
 const FETCH_CONCURRENCY = 5;
@@ -53,9 +53,9 @@ function safePostMessage(port, msg) {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'export') return;
-  port.onMessage.addListener(({ action, tabId, tabUrl, scope }) => {
+  port.onMessage.addListener(({ action, tabId, tabUrl, scope, designs }) => {
     if (action === 'detect') postContext(port, tabId, tabUrl);
-    if (action === 'start') runExport(port, tabId, tabUrl, scope);
+    if (action === 'start') runExport(port, tabId, tabUrl, scope, designs === true);
   });
 });
 
@@ -450,7 +450,109 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip, reserve
   return rewritten;
 }
 
-async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, doneOffset = 0, totalPages = pages.length) {
+const DESIGN_DRIVERS = {
+  figma: (tabId, group) => exportFigmaFile(tabId, group),
+  mural: (tabId, group) => exportMuralBoard(tabId, group),
+};
+
+function designId(group) {
+  return `${group.tool}:${group.key}`;
+}
+
+async function checkDesignSession(tool) {
+  try {
+    const sessions = await ensureDesignSessions([tool]);
+    return sessions[tool] ?? { signedIn: false };
+  } catch (err) {
+    dbgWarn(`design session check failed for ${tool}`, err.message);
+    return { signedIn: false };
+  }
+}
+
+// Design files go straight into the zip of the first page that links the design, so a
+// design of several hundred MB counts fully towards that chunk's memory.
+function storeDesignFiles(files, folder, id, zip, reservedPaths) {
+  files.forEach(({ name, bytes }, i) => {
+    const path = reserveUniqueZipPath(`${folder}/${sanitizeZipFilename(name)}`, `${id}#${i}`, reservedPaths);
+    zip.file(path, bytes, { binary: true });
+    dbg(`  design file ${path}`, `${bytes.length}B`);
+  });
+}
+
+// One design export per tool:key and run, shared by all pages and zip chunks. Exports run
+// one after the other because each tool is driven in a single tab.
+function createDesignRun(port, reservedPaths) {
+  const exportsById = new Map();
+  const sessions = new Map();
+  const failed = [];
+  let queue = Promise.resolve();
+  let registered = 0;
+  let started = 0;
+
+  const sessionFor = (tool) => {
+    if (!sessions.has(tool)) sessions.set(tool, checkDesignSession(tool));
+    return sessions.get(tool);
+  };
+
+  function fail(group, reason) {
+    failed.push(designId(group));
+    dbgWarn(`design failed ${designId(group)} ${group.url}:`, reason);
+    return null;
+  }
+
+  async function runDriver(group, session) {
+    started++;
+    safePostMessage(port, { type: 'progress', message: `Exporting design ${started}/${registered}` });
+    const files = await DESIGN_DRIVERS[group.tool](session.tabId, group);
+    const { failures = [], skipped = [] } = files;
+    return { files: [...files], failures, skipped };
+  }
+
+  async function exportDesign(group, pageFolder, zip) {
+    const id = designId(group);
+    const session = await sessionFor(group.tool);
+    if (!session.signedIn) return fail(group, `not signed in to ${group.tool}`);
+    let result;
+    try {
+      result = await runDriver(group, session);
+    } catch (err) {
+      return fail(group, err.message);
+    }
+    const folder = [pageFolder, designFolder(group)].filter(Boolean).join('/');
+    storeDesignFiles(result.files, folder, id, zip, reservedPaths);
+    if (result.skipped.length) dbgWarn(`design ${id} pages without frames skipped:`, result.skipped.join(', '));
+    if (result.failures.length) {
+      failed.push(id);
+      for (const { name, error } of result.failures) dbgWarn(`design incomplete ${id} ${name}:`, error.message);
+    }
+    return folder;
+  }
+
+  function exportOnce(group, pageFolder, zip) {
+    const id = designId(group);
+    if (!exportsById.has(id)) {
+      registered++;
+      const run = queue.then(() => exportDesign(group, pageFolder, zip));
+      queue = run.catch(() => {});
+      exportsById.set(id, run);
+    }
+    return exportsById.get(id);
+  }
+
+  return {
+    get failedCount() { return failed.length; },
+    async addLocalCopyLinks(html, pageFolder, zipPath, zip) {
+      const groups = findDesignGroups(html);
+      if (groups.length === 0) return html;
+      const folders = await Promise.all(groups.map(group => exportOnce(group, pageFolder, zip)));
+      const folderByKey = {};
+      groups.forEach((group, i) => { if (folders[i]) folderByKey[designId(group)] = folders[i]; });
+      return addLocalCopyLinks(html, folderByKey, zipPath, designKeyOf);
+    },
+  };
+}
+
+async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, doneOffset = 0, totalPages = pages.length, designRun = null) {
   const total = totalPages;
   let done = doneOffset;
   let failed = 0;
@@ -474,6 +576,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
       if (!attachments && !failedStatus) html = ATTACHMENTS_FAILED_NOTE + html;
       html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);
+      if (designRun) html = await designRun.addLocalCopyLinks(html, zipFolder, zipPath, zip);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
       html = await downloadAttachments(html, baseUrl, zipFolder, zip, reservedPaths);
 
@@ -642,7 +745,7 @@ async function fetchExportPages(port, baseUrl, spaceKey, pageId, scope) {
   });
 }
 
-async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
+async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE, exportDesigns = false) {
   LOG_BUFFER.length = 0;
   const exportT0 = performance.now();
   const keepaliveId = setInterval(() => { chrome.runtime.getPlatformInfo(); }, KEEPALIVE_INTERVAL_MS);
@@ -676,6 +779,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   const runMetadata = { space_key: spaceKey, space_name: spaceName, exported: new Date().toISOString() };
 
   const reservedPaths = new Map();
+  const designRun = exportDesigns ? createDesignRun(port, reservedPaths) : null;
   let globalDone = 0;
   let failedPages = 0;
   for (let c = 0; c < totalChunks; c++) {
@@ -685,7 +789,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
 
     dbg(`--- chunk ${c + 1}/${totalChunks} (${chunk.length} pages) ---`);
     safePostMessage(port, { type: 'progress', message: `Exporting pages${chunkLabel}…`, current: globalDone, total: pages.length });
-    failedPages += await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, globalDone, pages.length);
+    failedPages += await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, globalDone, pages.length, designRun);
     globalDone += chunk.length;
 
     const filename = totalChunks > 1
@@ -703,7 +807,9 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
 
   dbg('=== EXPORT DONE ===', `${pages.length} pages`, `${totalChunks} zip(s)`, elapsed(exportT0));
   const failedNote = failedPages > 0 ? `, ${pluralize(failedPages, 'page')} failed` : '';
-  safePostMessage(port, { type: 'done', message: `Done! ${pluralize(pages.length, 'page')} in ${pluralize(totalChunks, 'zip')}${failedNote}` });
+  const failedDesigns = designRun?.failedCount ?? 0;
+  const failedDesignNote = failedDesigns > 0 ? `, ${pluralize(failedDesigns, 'design')} failed` : '';
+  safePostMessage(port, { type: 'done', message: `Done! ${pluralize(pages.length, 'page')} in ${pluralize(totalChunks, 'zip')}${failedNote}${failedDesignNote}` });
   } catch (err) {
     dbgWarn('=== EXPORT FAILED ===', err.message, elapsed(exportT0));
     safePostMessage(port, { type: 'error', message: err.message });
