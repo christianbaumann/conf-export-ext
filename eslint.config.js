@@ -37,6 +37,7 @@ const swGlobals = {
   Uint8Array: 'readonly',
   TextEncoder: 'readonly',
   clearTimeout: 'readonly',
+  AbortController: 'readonly',
   document: 'readonly',
   MouseEvent: 'readonly',
   Event: 'readonly',
@@ -112,7 +113,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js', 'jira-fetch.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
