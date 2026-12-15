@@ -93,7 +93,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
