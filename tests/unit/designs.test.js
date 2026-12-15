@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 const __dir = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(__dir, '../../designs.js'), 'utf8');
 const ctx = { URL, URLSearchParams };
-runInNewContext(src + '\nthis.findDesignGroups = findDesignGroups;\n', ctx);
+runInNewContext(src + '\nthis.findDesignGroups = findDesignGroups;\nthis.designKeyOf = designKeyOf;\n', ctx);
 const find = html => JSON.parse(JSON.stringify(ctx.findDesignGroups(html)));
 
 const MURAL = 'https://app.mural.co/t/acme/m/acme/1700000000001/abcdef0123';
@@ -69,5 +69,24 @@ describe('findDesignGroups', () => {
   it('keeps order of first appearance', () => {
     const html = link(MURAL) + link(FIGMA) + link(MURAL);
     assert.deepEqual(find(html).map(g => g.tool), ['mural', 'figma']);
+  });
+});
+
+describe('designKeyOf', () => {
+  const keyOf = url => ctx.designKeyOf(url);
+
+  it('returns tool:key for design links, ignoring tracking params', () => {
+    assert.equal(keyOf(`${MURAL}?wid=0-1`), 'mural:acme/1700000000001');
+    assert.equal(keyOf(`${FIGMA}?node-id=1-2`), 'figma:AbC123xyz');
+  });
+
+  it('unwraps urldefense links', () => {
+    assert.equal(keyOf(`https://urldefense.com/v3/__${FIGMA}__;!!abc$`), 'figma:AbC123xyz');
+  });
+
+  it('returns null for other and unsupported links', () => {
+    assert.equal(keyOf('https://example.com/a'), null);
+    assert.equal(keyOf('https://www.figma.com/proto/K1/Name'), null);
+    assert.equal(keyOf('not a url'), null);
   });
 });

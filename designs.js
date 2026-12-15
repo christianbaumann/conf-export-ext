@@ -1,4 +1,4 @@
-/* exported findDesignGroups */
+/* exported findDesignGroups, designKeyOf */
 
 const URL_IN_HTML_RE = /https?:\/\/[^\s"'<>]+/gi;
 const URL_TRAILING_PUNCTUATION_RE = /[.,;:!?)\]]+$/;
@@ -65,6 +65,11 @@ function classifyDesignUrl(rawUrl) {
   if (MURAL_HOST_RE.test(url.hostname)) return classifyMuralUrl(url);
   if (FIGMA_HOST_RE.test(url.hostname)) return classifyFigmaUrl(url);
   return null;
+}
+
+function designKeyOf(url) {
+  const group = classifyDesignUrl(url);
+  return group ? `${group.tool}:${group.key}` : null;
 }
 
 function findDesignGroups(html) {
