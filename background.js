@@ -295,9 +295,11 @@ async function htmlToMarkdown(html) {
 
 const ATTACHMENT_SRC_RE = /\/download\/(attachments|thumbnails)\/\d+\/([^?"]+)/;
 
-function reserveUniqueZipPath(localPath, pathsSeen) {
-  if (!pathsSeen.has(localPath)) {
-    pathsSeen.add(localPath);
+// reservedPaths maps each zip path of the export to the attachment it holds. Pages in the same
+// folder share images/ and attachments/, so the registry must outlive a single page.
+function reserveUniqueZipPath(localPath, sourceKey, reservedPaths) {
+  if (!reservedPaths.has(localPath) || reservedPaths.get(localPath) === sourceKey) {
+    reservedPaths.set(localPath, sourceKey);
     return localPath;
   }
 
@@ -308,12 +310,12 @@ function reserveUniqueZipPath(localPath, pathsSeen) {
   let suffix = 2;
   let candidate = `${basename}-${suffix}${extension}`;
 
-  while (pathsSeen.has(candidate)) {
+  while (reservedPaths.has(candidate) && reservedPaths.get(candidate) !== sourceKey) {
     suffix++;
     candidate = `${basename}-${suffix}${extension}`;
   }
 
-  pathsSeen.add(candidate);
+  reservedPaths.set(candidate, sourceKey);
   return candidate;
 }
 
@@ -328,10 +330,10 @@ function preferFullSizeImageSrc(html) {
   });
 }
 
-async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
+async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip, reservedPaths = new Map()) {
   const html = preferFullSizeImageSrc(rawHtml);
   const urlsToDownload = new Map();
-  const localPathsSeen = new Set();
+  const failedUrls = new Set();
 
   const srcRe = /(src|href)="([^"]*\/download\/(attachments|thumbnails)\/[^"]+)"/gi;
   let m;
@@ -344,7 +346,8 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
     const subdir = attr.toLowerCase() === 'src' ? 'images' : 'attachments';
     const localPath = reserveUniqueZipPath(
       `${zipFolderPath ? `${zipFolderPath}/` : ''}${subdir}/${sanitizeZipFilename(decodeURIComponent(match[2]))}`,
-      localPathsSeen,
+      fullUrl.split('?')[0],
+      reservedPaths,
     );
     const filename = localPath.slice(localPath.lastIndexOf('/') + 1);
     urlsToDownload.set(fullUrl, { localPath, subdir, filename });
@@ -362,12 +365,14 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
       zip.file(localPath, buffer, { binary: true });
       dbg(`  attachment ${localPath}`, `${buffer.byteLength}B`, elapsed(t0));
     } else {
+      failedUrls.add(originalUrl);
       dbgWarn(`  attachment FAILED ${localPath}`, `status=${res.status}`, elapsed(t0));
     }
   }
 
   let rewritten = html;
   for (const [originalUrl, { subdir, filename }] of urlsToDownload) {
+    if (failedUrls.has(originalUrl)) continue;
     const relPath = `./${subdir}/${escapeParensForMarkdown(filename)}`;
     rewritten = rewritten.split(originalUrl).join(relPath);
   }
@@ -375,7 +380,7 @@ async function downloadAttachments(rawHtml, baseUrl, zipFolderPath, zip) {
   return rewritten;
 }
 
-async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, doneOffset = 0, totalPages = pages.length) {
+async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, doneOffset = 0, totalPages = pages.length) {
   const total = totalPages;
   let done = doneOffset;
   let failed = 0;
@@ -399,7 +404,7 @@ async function exportAllPages(pages, pageIndex, baseUrl, zip, port, runMetadata,
       html = addCommentsToHtml(html, comments);
       html = rewriteInternalLinks(html, zipPath, pageIndex);
       html = replaceEmojis(html, EMOJI_SHORTCODE_MAP);
-      html = await downloadAttachments(html, baseUrl, zipFolder, zip);
+      html = await downloadAttachments(html, baseUrl, zipFolder, zip, reservedPaths);
 
       const markdown = await htmlToMarkdown(html);
       const frontmatter = buildFrontmatter({
@@ -599,6 +604,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
   dbg(`${pages.length} pages → ${totalChunks} zip chunk(s)`);
   const runMetadata = { space_key: spaceKey, space_name: spaceName, exported: new Date().toISOString() };
 
+  const reservedPaths = new Map();
   let globalDone = 0;
   let failedPages = 0;
   for (let c = 0; c < totalChunks; c++) {
@@ -608,7 +614,7 @@ async function runExport(port, tabId, tabUrl, scope = SCOPE_SPACE) {
 
     dbg(`--- chunk ${c + 1}/${totalChunks} (${chunk.length} pages) ---`);
     safePostMessage(port, { type: 'progress', message: `Exporting pages${chunkLabel}…`, current: globalDone, total: pages.length });
-    failedPages += await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, globalDone, pages.length);
+    failedPages += await exportAllPages(chunk, pageIndex, baseUrl, zip, port, runMetadata, reservedPaths, globalDone, pages.length);
     globalDone += chunk.length;
 
     const filename = totalChunks > 1

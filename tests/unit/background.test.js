@@ -606,6 +606,40 @@ describe('failed page requests', () => {
   });
 });
 
+describe('attachment names across pages of one export', () => {
+  const PAGES = [
+    { id: '1', title: 'Alice', ancestors: [] },
+    { id: '2', title: 'Bob', ancestors: [] },
+  ];
+
+  it('gives same-named attachments of sibling pages their own files, also across zips', async () => {
+    const files = new Map();
+    const ctx = buildMockContext({
+      fetch: async (url) => {
+        const ok = (json) => ({ ok: true, status: 200, json: async () => json, arrayBuffer: async () => new ArrayBuffer(4) });
+        if (url.includes('/rest/api/space/')) return ok({ name: 'Test Space' });
+        if (url.includes('/rest/api/content?')) return ok({ results: PAGES, _links: {} });
+        if (url.includes('/child/')) return ok({ results: [], _links: {} });
+        if (url.includes('/download/')) return ok({});
+        const id = url.match(/content\/(\d+)/)[1];
+        return ok({ body: { view: { value: `<img src="/download/attachments/${id}/user-avatar">` } } });
+      },
+    });
+    ctx.ZIP_CHUNK_SIZE = 1;
+    ctx.JSZip = class {
+      file(path) { files.set(path, true); }
+      async generateAsync() { return new Uint8Array([0x50, 0x4b, 0x05, 0x06]); }
+    };
+    ctx.chrome.runtime.sendMessage = async (msg) => (
+      msg.action === 'convert-html' ? { markdown: msg.html } : { ok: true, ready: true }
+    );
+    runInNewContext(backgroundSrc.replace('const ZIP_CHUNK_SIZE = 50;', 'const ZIP_CHUNK_SIZE = 1;') + EXPOSE_INTERNALS, ctx);
+    await ctx.runExport({ postMessage() {} }, 1, 'https://wiki.example.com/x');
+
+    assert.deepEqual([...files.keys()].filter(f => f.startsWith('images/')).sort(), ['images/user-avatar', 'images/user-avatar-2']);
+  });
+});
+
 describe('buildExtractScript', () => {
   it('generates a valid bash script with correct space name and chunk count', () => {
     const ctx = buildMockContext();
@@ -1270,17 +1304,17 @@ describe('downloadAttachments', () => {
     };
   }
 
-  async function runDownload(html) {
-    const zip = makeMockZip();
+  async function runDownload(html, { failing = [], reserved = new Map(), zip = makeMockZip() } = {}) {
     const fetched = [];
     const ctx = buildMockContext({
       fetch: async (url) => {
         fetched.push(url);
-        return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) };
+        const ok = !failing.some(part => url.includes(part));
+        return { ok, status: ok ? 200 : 404, arrayBuffer: async () => new ArrayBuffer(4) };
       },
     });
     runInNewContext(backgroundSrc + EXPOSE_INTERNALS, ctx);
-    const result = await ctx.downloadAttachments(html, BASE_URL, 'Home', zip);
+    const result = await ctx.downloadAttachments(html, BASE_URL, 'Home', zip, reserved);
     const links = [...result.matchAll(/ src="\.\/([^"]+)"/g)].map(m => `Home/${m[1]}`);
     return { result, links, fetched, files: Object.keys(zip._files) };
   }
@@ -1308,6 +1342,27 @@ describe('downloadAttachments', () => {
 
     assert.deepEqual(files, ['Home/images/shot.png', 'Home/images/shot-2.png']);
     assert.deepEqual(links, ['Home/images/shot.png', 'Home/images/shot-2.png']);
+  });
+
+  it('keeps the files of pages in the same folder apart when they share a registry', async () => {
+    const zip = makeMockZip();
+    const reserved = new Map();
+    const first = await runDownload('<img src="/download/attachments/1/user-avatar">', { zip, reserved });
+    const second = await runDownload('<img src="/download/attachments/2/user-avatar">', { zip, reserved });
+    const again = await runDownload('<img src="/download/attachments/1/user-avatar?version=3">', { zip, reserved });
+
+    assert.deepEqual(first.links, ['Home/images/user-avatar']);
+    assert.deepEqual(second.links, ['Home/images/user-avatar-2']);
+    assert.deepEqual(again.links, ['Home/images/user-avatar']);
+    assert.deepEqual(Object.keys(zip._files), ['Home/images/user-avatar', 'Home/images/user-avatar-2']);
+  });
+
+  it('keeps the original link when the attachment cannot be downloaded', async () => {
+    const url = '/download/attachments/42/gone.png?version=1';
+    const { result, files } = await runDownload(`<img src="${url}">`, { failing: ['gone.png'] });
+
+    assert.equal(result, `<img src="${url}">`);
+    assert.deepEqual(files, []);
   });
 
   it('exports the full-size image instead of the thumbnail in src', async () => {
