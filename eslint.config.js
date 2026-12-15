@@ -14,6 +14,9 @@ const offscreenGlobals = {
   TurndownService: 'readonly',
   turndownPluginGfm: 'readonly',
   setTimeout: 'readonly',
+  clearTimeout: 'readonly',
+  Image: 'readonly',
+  btoa: 'readonly',
 };
 const swGlobals = {
   importScripts: 'readonly',

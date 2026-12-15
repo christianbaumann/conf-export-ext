@@ -81,6 +81,81 @@ function triggerBlobDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), BLOB_REVOKE_DELAY_MS);
 }
 
+const SVG_MAX_DIMENSION_PX = 8192;
+const SVG_RENDER_TIMEOUT_MS = 10000;
+const SVG_MIME = 'image/svg+xml;charset=utf-8';
+const PNG_MIME = 'image/png';
+const BASE64_SLICE_BYTES = 3 * 8192;
+const SVG_ROOT_TAG = /<svg\b[^>]*>/i;
+const SVG_COMMENT = /<!--[\s\S]*?-->/g;
+const SVG_ABSOLUTE_LENGTH = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+function svgRootAttribute(rootTag, name) {
+  const match = rootTag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'));
+  return match ? (match[1] ?? match[2]) : null;
+}
+
+function svgAbsoluteLength(value) {
+  const match = value === null ? null : value.match(SVG_ABSOLUTE_LENGTH);
+  return match ? Number(match[1]) : null;
+}
+
+function svgViewBoxSize(viewBox) {
+  if (viewBox === null) return null;
+  const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+  return parts.length === 4 ? { width: parts[2], height: parts[3] } : null;
+}
+
+function computeSvgRenderSize(svg) {
+  const rootTag = svg.replace(SVG_COMMENT, '').match(SVG_ROOT_TAG)?.[0];
+  if (!rootTag) return null;
+  const viewBox = svgViewBoxSize(svgRootAttribute(rootTag, 'viewBox'));
+  const width = svgAbsoluteLength(svgRootAttribute(rootTag, 'width')) ?? viewBox?.width;
+  const height = svgAbsoluteLength(svgRootAttribute(rootTag, 'height')) ?? viewBox?.height;
+  if (!(width > 0) || !(height > 0)) return null;
+  const scale = Math.min(1, SVG_MAX_DIMENSION_PX / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+function loadSvgImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const timer = setTimeout(() => reject(new Error('SVG render timed out')), SVG_RENDER_TIMEOUT_MS);
+    image.onload = () => { clearTimeout(timer); resolve(image); };
+    image.onerror = () => { clearTimeout(timer); reject(new Error('SVG could not be loaded')); };
+    image.src = url;
+  });
+}
+
+function bytesToBase64(bytes) {
+  let base64 = '';
+  for (let i = 0; i < bytes.length; i += BASE64_SLICE_BYTES) {
+    base64 += btoa(String.fromCharCode(...bytes.subarray(i, i + BASE64_SLICE_BYTES)));
+  }
+  return base64;
+}
+
+async function renderSvgToPngBase64(svg) {
+  const size = computeSvgRenderSize(svg);
+  if (!size) throw new Error('SVG has no usable size');
+  const url = URL.createObjectURL(new Blob([svg], { type: SVG_MIME }));
+  try {
+    const image = await loadSvgImage(url);
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, size.width, size.height);
+    context.drawImage(image, 0, 0, size.width, size.height);
+    const png = await new Promise((resolve) => canvas.toBlob(resolve, PNG_MIME));
+    if (!png) throw new Error('PNG encoding failed');
+    return bytesToBase64(new Uint8Array(await png.arrayBuffer()));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 let pendingChunks = [];
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -98,6 +173,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } catch (err) {
       sendResponse({ markdown: '', error: err.message });
     }
+    return true;
+  }
+  if (msg.action === 'render-svg-png') {
+    renderSvgToPngBase64(msg.svg)
+      .then((base64) => sendResponse({ base64 }))
+      .catch((err) => sendResponse({ error: err.message }));
     return true;
   }
   if (msg.action === 'blob-chunk') {
