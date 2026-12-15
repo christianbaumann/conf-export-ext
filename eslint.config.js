@@ -20,6 +20,7 @@ const swGlobals = {
   JSZip: 'readonly',
   fetch: 'readonly',
   URL: 'readonly',
+  URLSearchParams: 'readonly',
   console: 'readonly',
   Promise: 'readonly',
   Map: 'readonly',
@@ -83,7 +84,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
