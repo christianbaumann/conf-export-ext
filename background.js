@@ -1,6 +1,6 @@
 /* global sanitizeZipFilename, sanitizeZipPathSegment, replaceDrawioPlaceholders, addCommentsToHtml, buildFrontmatter */
 
-importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'mural-export.js');
+importScripts('utils.js', 'vendor/jszip.min.js', 'vendor/emoji-map.js', 'download-capture.js', 'mural-export.js', 'figma-export.js');
 
 const PAGE_LIMIT = 50;
 const FETCH_CONCURRENCY = 5;

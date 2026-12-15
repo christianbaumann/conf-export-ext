@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Figma stub</title></head>
+<body>
+<!-- Mirrors the Figma editor UI as probed on 2026-12-15 (view-only file). -->
+<button id="main-menu" aria-label="Main menu">&#9776;</button>
+<div id="menu" hidden>
+  <div role="menuitem" id="file-item">File</div>
+  <div id="file-menu" hidden>
+    <div role="menuitem" id="save-copy">Save local copy…</div>
+    <div role="menuitem" id="export-pdf">Export frames to PDF…</div>
+  </div>
+</div>
+<section role="region" aria-label="Pages">
+  <button>Thumbnail</button>
+  <button>Wireframes / III</button>
+  <button>Notes</button>
+</section>
+<div id="current">Thumbnail</div>
+<div id="ask-to-edit">You can only view and comment <button>Ask to edit</button></div>
+<div role="dialog" aria-label="Export frames to PDF" id="pdf-dialog" hidden>
+  <span>Color profile sRGB</span> <span>Quality Medium</span>
+  <button id="pdf-cancel">Cancel</button>
+  <button id="pdf-export">Export</button>
+</div>
+<script>
+  const FRAMELESS_PAGES = ['Notes'];
+  const FILE_NAME = 'Design File';
+  const $ = (id) => document.getElementById(id);
+  const closeMenu = () => { $('menu').hidden = true; $('file-menu').hidden = true; };
+  const download = (name, text, type) => {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  window.__figmaLog = [];
+  $('main-menu').addEventListener('click', () => { $('menu').hidden = !$('menu').hidden; });
+  $('file-item').addEventListener('click', () => { $('file-menu').hidden = false; });
+  $('save-copy').addEventListener('click', () => {
+    closeMenu();
+    download(`${FILE_NAME}.fig`, 'fig-bytes', 'application/zip');
+  });
+  $('export-pdf').addEventListener('click', () => {
+    if ($('export-pdf').getAttribute('aria-disabled') === 'true') return;
+    closeMenu();
+    $('pdf-dialog').hidden = false;
+  });
+  $('pdf-export').addEventListener('click', () => {
+    $('pdf-dialog').hidden = true;
+    // Hung export: the page named in location.hash never produces a download.
+    if ($('current').textContent === decodeURIComponent(location.hash.slice(1))) return;
+    window.__figmaLog.push($('current').textContent);
+    download(`${FILE_NAME}.pdf`, `pdf-of-${$('current').textContent}`, 'application/pdf');
+  });
+  $('pdf-cancel').addEventListener('click', () => { $('pdf-dialog').hidden = true; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+  document.querySelectorAll('[aria-label="Pages"] button').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('current').textContent = b.textContent;
+      const frameless = FRAMELESS_PAGES.includes(b.textContent);
+      $('export-pdf').setAttribute('aria-disabled', String(frameless));
+    });
+  });
+</script>
+</body>
+</html>
