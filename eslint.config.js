@@ -47,6 +47,8 @@ const swGlobals = {
   atob: 'readonly',
   // from download-capture.js (loaded via importScripts)
   captureDownload: 'readonly',
+  // from sharepoint-links.js (loaded via importScripts)
+  classifySharepointUrl: 'readonly',
   // from utils.js (loaded via importScripts)
   pageToFilename: 'readonly',
   pageToFolderName: 'readonly',
@@ -113,7 +115,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js', 'jira-fetch.js', 'sharepoint-links.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js', 'jira-fetch.js', 'sharepoint-links.js', 'sharepoint-output.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
