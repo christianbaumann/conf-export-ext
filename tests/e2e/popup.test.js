@@ -102,6 +102,43 @@ test.describe('Popup — linked designs option', () => {
     });
   }
 
+  test('Jira and SharePoint boxes are unchecked on open', async ({ context, extensionId }) => {
+    const popup = await openReadyPopup(context, extensionId);
+
+    await expect(popup.getByLabel('Export linked Jira tickets')).not.toBeChecked();
+    await expect(popup.getByLabel('Export linked SharePoint files')).not.toBeChecked();
+  });
+
+  for (const [name, button] of [['page', '#page-btn'], ['space', '#space-btn']]) {
+    test(`${name} export sends jira and sharepoint: false when unchecked`, async ({ context, extensionId }) => {
+      const popup = await openReadyPopup(context, extensionId);
+      const msg = await captureStartMessage(popup, button);
+
+      expect(msg).toMatchObject({ jira: false, sharepoint: false });
+    });
+
+    for (const [label, expected] of [
+      ['Export linked Jira tickets', { jira: true, sharepoint: false }],
+      ['Export linked SharePoint files', { jira: false, sharepoint: true }],
+    ]) {
+      test(`${name} export maps "${label}" to its own flag`, async ({ context, extensionId }) => {
+        const popup = await openReadyPopup(context, extensionId);
+        await popup.getByLabel(label).check();
+        const msg = await captureStartMessage(popup, button);
+
+        expect(msg).toMatchObject({ designs: false, ...expected });
+      });
+    }
+  }
+
+  test('Jira and SharePoint boxes are disabled while an export runs', async ({ context, extensionId }) => {
+    const popup = await openReadyPopup(context, extensionId);
+    await captureStartMessage(popup, '#space-btn');
+
+    await expect(popup.getByLabel('Export linked Jira tickets')).toBeDisabled();
+    await expect(popup.getByLabel('Export linked SharePoint files')).toBeDisabled();
+  });
+
   test('checkbox is disabled while an export runs', async ({ context, extensionId }) => {
     const popup = await openReadyPopup(context, extensionId);
     await captureStartMessage(popup, '#space-btn');

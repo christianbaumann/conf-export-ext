@@ -53,7 +53,7 @@ h1 {
   transition: width 0.2s ease;
 }
 
-#designs-option {
+label.option {
   display: flex;
   align-items: center;
   gap: 6px;
