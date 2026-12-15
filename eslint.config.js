@@ -113,7 +113,7 @@ export default [
     },
   },
   {
-    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js', 'jira-fetch.js'],
+    files: ['background.js', 'utils.js', 'design-output.js', 'designs.js', 'jira-links.js', 'jira-output.js', 'design-session.js', 'download-capture.js', 'mural-export.js', 'figma-export.js', 'plantuml.js', 'jira-fetch.js', 'sharepoint-links.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',
