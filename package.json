@@ -12,6 +12,6 @@
     "@playwright/test": "^1.66.0",
     "eslint": "^10.17.0",
     "jszip": "^3.10.2",
-    "linkedom": "^0.16.0"
+    "linkedom": "^0.18.15"
   }
 }
